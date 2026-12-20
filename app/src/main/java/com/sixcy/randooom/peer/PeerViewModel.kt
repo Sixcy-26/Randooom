@@ -1746,6 +1746,26 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         }
     }
 
+    fun markGroupMessagesAsRead(groupId: String) {
+        val user = _currentUser.value ?: return
+        val list = _groupChatMessages.value[groupId] ?: return
+        var updated = false
+        val newList = list.map { msg ->
+            if (msg.senderId != user.id && msg.msgStatus != "read") {
+                updated = true
+                msg.copy(msgStatus = "read")
+            } else {
+                msg
+            }
+        }
+        if (updated) {
+            _groupChatMessages.update { map ->
+                map + (groupId to newList)
+            }
+            saveGroupChatHistory()
+        }
+    }
+
     fun exportChatBackup(): String {
         return try {
             val rootObj = JSONObject()

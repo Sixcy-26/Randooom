@@ -371,6 +371,10 @@ class MainActivity : AppCompatActivity() {
                                 val group = chatGroups.find { it.id == groupId }
                                 val connectedCount = group?.memberIds?.count { connectedPeerIds.contains(it) } ?: 0
 
+                                LaunchedEffect(groupId) {
+                                    viewModel.markGroupMessagesAsRead(groupId)
+                                }
+
                                 GroupChatScreen(
                                     currentUser = currentUser,
                                     messages = groupChatMessages[groupId] ?: emptyList(),

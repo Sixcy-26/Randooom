@@ -84,6 +84,7 @@ fun ChatGroupsScreen(
                         val lastMessage = messagesByGroup[group.id]?.lastOrNull()
                         val connectedMembers = group.memberIds.count { connectedPeerIds.contains(it) }
                         val isAdmin = group.isAdmin(currentUserId)
+                        val unreadCount = messagesByGroup[group.id]?.count { it.senderId != currentUserId && it.msgStatus != "read" } ?: 0
                         AuroraCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -95,8 +96,24 @@ fun ChatGroupsScreen(
                                         text = group.name,
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    if (unreadCount > 0) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = AuroraColors.Coral
+                                        ) {
+                                            Text(
+                                                text = "$unreadCount baru",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.weight(1f))
                                     if (isAdmin) {
                                         Surface(color = Color(0xFFFFF3E0), shape = RoundedCornerShape(8.dp)) {
                                             Text(
