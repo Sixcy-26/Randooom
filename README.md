@@ -23,6 +23,7 @@
 - **Global Chat (Randooom):** Obrolan global untuk semua pengguna.
 - **Group Chat:** Buat grup, undang anggota, dan kirim pesan/reaction/media/ping di grup.
 - **Private Chat (P2P):** Chat privat antar pengguna dengan koneksi P2P (PeerJS via WebView engine).
+- **Enkripsi End-to-End (E2E) Pesan:** Konten pesan (termasuk isi balasan) dienkripsi pada payload pesan sebelum dikirim/diproses, lalu didekripsi di sisi penerima.
 - **Panggilan (Call):** Dukungan panggilan suara/video melalui engine P2P (permission camera/microphone).
 - **Autentikasi:** Login/register email & password (Firebase Auth) dan Google Sign-In (Credential Manager + Google ID).
 - **Profil Pengguna:** Ubah nama, status, dan foto profil (crop/kompres).
@@ -72,15 +73,9 @@ Aplikasi menggunakan izin berikut (sesuai fitur):
 - `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` (service keep-alive)
 - `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` (fitur call/media)
 
-## Build dari Source (Singkat)
-
-1. Buka project di Android Studio.
-2. Pastikan konfigurasi Firebase (`google-services.json`) tersedia.
-3. Sync Gradle.
-4. Jalankan `:app` (debug) atau build APK.
-
 ## Catatan Privasi & Keamanan
 
+- **Enkripsi End-to-End (E2E) konten pesan:** Isi pesan chat dienkripsi pada level payload pesan (AES) sebelum dikirim/disimpan sebagai payload, kemudian didekripsi saat ditampilkan di penerima. Ini membantu melindungi isi pesan dari pembacaan langsung pada payload.
 - Autentikasi menggunakan Firebase Authentication.
 - Data aplikasi disimpan di Firebase Firestore (sesuai implementasi aplikasi).
 - Kunci biometrik bersifat opsional dan dapat diaktifkan dari Pengaturan.
