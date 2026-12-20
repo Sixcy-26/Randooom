@@ -474,7 +474,12 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("Nikmati keRandoooman dengan Randooom!", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Versi Aplikasi: v2.0.2", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Versi Aplikasi: v${com.sixcy.randooom.BuildConfig.VERSION_NAME}",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Text("Dev. Sixcy", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                     if (onCheckUpdate != null) {

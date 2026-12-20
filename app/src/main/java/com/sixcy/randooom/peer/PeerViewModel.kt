@@ -1784,11 +1784,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
 
     fun checkGitHubUpdate(onResult: (hasUpdate: Boolean, latestVersion: String, message: String, downloadUrl: String) -> Unit) {
         viewModelScope.launch {
-            val info = AppUpdateChecker.checkForGitHubUpdate("2.0.1")
+            val currentVersion = com.sixcy.randooom.BuildConfig.VERSION_NAME
+            val info = AppUpdateChecker.checkForGitHubUpdate(currentVersion)
             val msg = if (info.hasUpdate) {
                 "Versi baru v${info.latestVersion} tersedia!\n\nCatatan Rilis:\n${info.releaseNotes}"
             } else {
-                "Aplikasi Anda sudah menggunakan versi terbaru (v2.0.1)."
+                "Aplikasi Anda sudah menggunakan versi terbaru (v$currentVersion)."
             }
             onResult(info.hasUpdate, info.latestVersion, msg, info.downloadUrl)
         }

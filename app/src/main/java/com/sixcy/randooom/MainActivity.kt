@@ -17,6 +17,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -105,6 +108,7 @@ class MainActivity : AppCompatActivity() {
 
     private val viewModel: PeerViewModel by viewModels()
     private var peerWebView: WebView? = null
+    private var isBiometricUnlocked by mutableStateOf(true)
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -132,7 +136,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         ChatNotifications.ensureChannels(this)
         ensureNotificationPermissionAndStartService()
-        checkBiometricAuthIfNeeded()
+        setupBiometricLock()
+        checkForAppUpdateInBackground(force = false)
 
         setContent {
             AuroraBackground {
@@ -141,6 +146,11 @@ class MainActivity : AppCompatActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = Color.Transparent
                     ) {
+                        if (!isBiometricUnlocked) {
+                            BiometricLockScreen(
+                                onUnlock = { showBiometricPrompt() }
+                            )
+                        } else {
                         val navController = rememberNavController()
 
                         val currentUser by viewModel.currentUser.collectAsState()
@@ -430,6 +440,7 @@ class MainActivity : AppCompatActivity() {
                                 )
                             }
                         }
+                        }
                     }
                 }
             }
@@ -492,6 +503,7 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         ChatNotifications.isAppInForeground = true
         viewModel.setOnlineStatus(true)
+        checkForAppUpdateInBackground(force = false)
     }
 
     override fun onStop() {
@@ -578,11 +590,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkBiometricAuthIfNeeded() {
+    private fun isBiometricLockEnabled(): Boolean {
         val prefs = getSharedPreferences("randooom_prefs", MODE_PRIVATE)
-        val biometricEnabled = prefs.getBoolean("biometric_lock_enabled", false)
-        if (!biometricEnabled) return
+        return prefs.getBoolean("biometric_lock_enabled", false)
+    }
 
+    private fun setupBiometricLock() {
+        if (!isBiometricLockEnabled()) {
+            isBiometricUnlocked = true
+            return
+        }
+        isBiometricUnlocked = false
+        showBiometricPrompt()
+    }
+
+    private fun showBiometricPrompt() {
+        if (!isBiometricLockEnabled()) {
+            isBiometricUnlocked = true
+            return
+        }
         val executor = ContextCompat.getMainExecutor(this)
         val biometricPrompt = androidx.biometric.BiometricPrompt(
             this,
@@ -590,11 +616,14 @@ class MainActivity : AppCompatActivity() {
             object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
+                    isBiometricUnlocked = true
                     Log.d("Biometric", "Authentication succeeded!")
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     super.onAuthenticationError(errorCode, errString)
+                    Log.w("Biometric", "Auth error: $errorCode $errString")
+                    // Tetap terkunci; user bisa menekan tombol buka di layar logo.
                     if (errorCode == androidx.biometric.BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
                         errorCode == androidx.biometric.BiometricPrompt.ERROR_USER_CANCELED
                     ) {
@@ -610,7 +639,59 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButtonText("Batal")
             .build()
 
-        biometricPrompt.authenticate(promptInfo)
+        try {
+            biometricPrompt.authenticate(promptInfo)
+        } catch (e: Exception) {
+            Log.e("Biometric", "Failed to show biometric prompt: ${e.message}", e)
+            // Tetap terkunci; layar logo akan menampilkan tombol coba lagi.
+        }
+    }
+
+    private fun checkForAppUpdateInBackground(force: Boolean) {
+        val minIntervalMs = 6L * 60L * 60L * 1000L // 6 jam
+        if (!force && !com.sixcy.randooom.peer.AppUpdateChecker.shouldCheckNow(this, minIntervalMs)) {
+            return
+        }
+        lifecycleScope.launch {
+            val currentVersion = com.sixcy.randooom.peer.AppUpdateChecker.getCurrentVersionName(this@MainActivity)
+            val info = com.sixcy.randooom.peer.AppUpdateChecker.checkForGitHubUpdate(currentVersion)
+            com.sixcy.randooom.peer.AppUpdateChecker.markChecked(this@MainActivity)
+            if (info.hasUpdate && com.sixcy.randooom.peer.AppUpdateChecker.shouldNotify(this@MainActivity, info.latestVersion)) {
+                ChatNotifications.showUpdateNotification(
+                    context = this@MainActivity,
+                    latestVersion = info.latestVersion,
+                    releaseNotes = info.releaseNotes,
+                    downloadUrl = info.downloadUrl
+                )
+                com.sixcy.randooom.peer.AppUpdateChecker.markNotified(this@MainActivity, info.latestVersion)
+            } else if (!info.hasUpdate) {
+                // Jika sudah di versi terbaru, jangan spam notifikasi versi lama.
+                com.sixcy.randooom.peer.AppUpdateChecker.markNotified(this@MainActivity, currentVersion)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BiometricLockScreen(onUnlock: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(
+                painter = painterResource(id = R.drawable.app_logo),
+                contentDescription = "Randooom",
+                modifier = Modifier.size(140.dp)
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+            Button(
+                onClick = onUnlock,
+                colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Violet)
+            ) {
+                Text("Buka dengan Biometrik")
+            }
+        }
     }
 }
 

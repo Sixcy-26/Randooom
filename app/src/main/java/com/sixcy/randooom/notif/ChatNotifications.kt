@@ -19,7 +19,9 @@ import com.sixcy.randooom.R
 
 object ChatNotifications {
     const val CHANNEL_SERVICE = "randooom_service"
+    const val CHANNEL_UPDATES = "randooom_updates"
     const val SERVICE_NOTIF_ID = 1001
+    const val UPDATE_NOTIF_ID = 2001
     private const val PREFS = "randooom_notif_prefs"
     private const val KEY_MUTE_PRIVATE = "mute_private"
     private const val KEY_MUTE_GROUP = "mute_group"
@@ -125,6 +127,15 @@ object ChatNotifications {
                 setShowBadge(false)
             }
             nm.createNotificationChannel(service)
+
+            val updates = NotificationChannel(
+                CHANNEL_UPDATES,
+                "Pembaruan Aplikasi",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifikasi ketika versi baru Randooom tersedia"
+            }
+            nm.createNotificationChannel(updates)
         }
     }
 
@@ -178,6 +189,58 @@ object ChatNotifications {
 
         try {
             NotificationManagerCompat.from(context).notify((key.hashCode() and 0x7fffffff), builder.build())
+        } catch (_: SecurityException) {
+            // permission denied
+        }
+    }
+
+    fun showUpdateNotification(
+        context: Context,
+        latestVersion: String,
+        releaseNotes: String,
+        downloadUrl: String
+    ) {
+        ensureChannels(context)
+        if (!canPost(context)) return
+
+        val target = if (downloadUrl.isNotBlank()) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))
+        } else {
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        }
+
+        val pending = PendingIntent.getActivity(
+            context,
+            UPDATE_NOTIF_ID,
+            target,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val body = "Versi v$latestVersion tersedia. Ketuk untuk memperbarui."
+        val bigText = buildString {
+            append("Versi v")
+            append(latestVersion)
+            append(" tersedia.")
+            val notes = releaseNotes.trim()
+            if (notes.isNotBlank()) {
+                append("\n\n")
+                append(notes.take(500))
+            }
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.app_logo)
+            .setContentTitle("Update Randooom tersedia")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+
+        try {
+            NotificationManagerCompat.from(context).notify(UPDATE_NOTIF_ID, builder.build())
         } catch (_: SecurityException) {
             // permission denied
         }

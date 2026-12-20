@@ -10,8 +10,19 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.sixcy.randooom.MainActivity
 import com.sixcy.randooom.R
+import com.sixcy.randooom.peer.AppUpdateChecker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 class RandooomKeepAliveService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var updateLoopStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -19,11 +30,13 @@ class RandooomKeepAliveService : Service() {
         super.onCreate()
         ChatNotifications.ensureChannels(this)
         startAsForeground()
+        startUpdateCheckLoop()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ChatNotifications.ensureChannels(this)
         startAsForeground()
+        startUpdateCheckLoop()
         return START_STICKY
     }
 
@@ -56,6 +69,44 @@ class RandooomKeepAliveService : Service() {
         } else {
             startForeground(ChatNotifications.SERVICE_NOTIF_ID, notif)
         }
+    }
+
+    private fun startUpdateCheckLoop() {
+        if (updateLoopStarted) return
+        updateLoopStarted = true
+        serviceScope.launch {
+            // Cek saat service mulai, lalu ulangi berkala.
+            while (isActive) {
+                checkForUpdateOnce()
+                delay(6L * 60L * 60L * 1000L) // 6 jam
+            }
+        }
+    }
+
+    private suspend fun checkForUpdateOnce() {
+        val minIntervalMs = 6L * 60L * 60L * 1000L
+        if (!AppUpdateChecker.shouldCheckNow(this, minIntervalMs)) return
+
+        val currentVersion = AppUpdateChecker.getCurrentVersionName(this)
+        val info = AppUpdateChecker.checkForGitHubUpdate(currentVersion)
+        AppUpdateChecker.markChecked(this)
+
+        if (info.hasUpdate && AppUpdateChecker.shouldNotify(this, info.latestVersion)) {
+            ChatNotifications.showUpdateNotification(
+                context = this,
+                latestVersion = info.latestVersion,
+                releaseNotes = info.releaseNotes,
+                downloadUrl = info.downloadUrl
+            )
+            AppUpdateChecker.markNotified(this, info.latestVersion)
+        } else if (!info.hasUpdate) {
+            AppUpdateChecker.markNotified(this, currentVersion)
+        }
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
     }
 
     companion object {
