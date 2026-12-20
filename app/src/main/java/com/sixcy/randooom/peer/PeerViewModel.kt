@@ -9,6 +9,8 @@ import android.util.Log
 import android.util.Patterns
 import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
@@ -1777,6 +1779,18 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                     _activeCall.value = CallUiState(peerId = peerId, peerName = name, isVideo = isVideo, status = state)
                 }
             }
+        }
+    }
+
+    fun checkGitHubUpdate(onResult: (hasUpdate: Boolean, latestVersion: String, message: String, downloadUrl: String) -> Unit) {
+        viewModelScope.launch {
+            val info = AppUpdateChecker.checkForGitHubUpdate("2.0.1")
+            val msg = if (info.hasUpdate) {
+                "Versi baru v${info.latestVersion} tersedia!\n\nCatatan Rilis:\n${info.releaseNotes}"
+            } else {
+                "Aplikasi Anda sudah menggunakan versi terbaru (v2.0.1)."
+            }
+            onResult(info.hasUpdate, info.latestVersion, msg, info.downloadUrl)
         }
     }
 

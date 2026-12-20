@@ -13,7 +13,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.ComponentActivity
+import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -101,7 +101,7 @@ private val RandooomAuroraColors = darkColorScheme(
     onError = Color.White,
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
 
     private val viewModel: PeerViewModel by viewModels()
     private var peerWebView: WebView? = null
@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         ChatNotifications.ensureChannels(this)
         ensureNotificationPermissionAndStartService()
+        checkBiometricAuthIfNeeded()
 
         setContent {
             AuroraBackground {
@@ -367,6 +368,9 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onRestoreBackup = { json ->
                                         viewModel.restoreChatBackup(json)
+                                    },
+                                    onCheckUpdate = { callback ->
+                                        viewModel.checkGitHubUpdate(callback)
                                     }
                                 )
                             }
@@ -572,6 +576,41 @@ class MainActivity : ComponentActivity() {
                 Log.w("GoogleSignIn", "Failed to clear credential state: ${e.message}")
             }
         }
+    }
+
+    private fun checkBiometricAuthIfNeeded() {
+        val prefs = getSharedPreferences("randooom_prefs", MODE_PRIVATE)
+        val biometricEnabled = prefs.getBoolean("biometric_lock_enabled", false)
+        if (!biometricEnabled) return
+
+        val executor = ContextCompat.getMainExecutor(this)
+        val biometricPrompt = androidx.biometric.BiometricPrompt(
+            this,
+            executor,
+            object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) {
+                    super.onAuthenticationSucceeded(result)
+                    Log.d("Biometric", "Authentication succeeded!")
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    super.onAuthenticationError(errorCode, errString)
+                    if (errorCode == androidx.biometric.BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                        errorCode == androidx.biometric.BiometricPrompt.ERROR_USER_CANCELED
+                    ) {
+                        finish()
+                    }
+                }
+            }
+        )
+
+        val promptInfo = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Autentikasi Biometrik Randooom")
+            .setSubtitle("Gunakan sidik jari atau wajah untuk membuka aplikasi")
+            .setNegativeButtonText("Batal")
+            .build()
+
+        biometricPrompt.authenticate(promptInfo)
     }
 }
 

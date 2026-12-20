@@ -13,8 +13,8 @@ android {
         applicationId = "com.sixcy.randooom"
         minSdk = 23
         targetSdk = 37
-        versionCode = 2
-        versionName = "2.0.1"
+        versionCode = 3
+        versionName = "2.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -80,6 +80,7 @@ dependencies {
 
     // EXIF orientation handling for profile photos
     implementation("androidx.exifinterface:exifinterface:1.3.6")
+    implementation("androidx.biometric:biometric:1.1.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")

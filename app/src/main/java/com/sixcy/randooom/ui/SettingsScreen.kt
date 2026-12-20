@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,7 +40,8 @@ fun SettingsScreen(
     onUpdateStatus: (String) -> Unit,
     onUpdateProfilePhoto: (String) -> Unit,
     onExportBackup: () -> String,
-    onRestoreBackup: (String) -> Boolean
+    onRestoreBackup: (String) -> Boolean,
+    onCheckUpdate: (((Boolean, String, String, String) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var fullNameInput by remember { mutableStateOf(currentUser?.fullName ?: "") }
@@ -54,6 +56,12 @@ fun SettingsScreen(
     var vibrationEnabled by remember { mutableStateOf(true) }
     var typingIndicatorEnabled by remember { mutableStateOf(true) }
     var readReceiptsEnabled by remember { mutableStateOf(true) }
+    var biometricLockEnabled by remember {
+        mutableStateOf(
+            context.getSharedPreferences("randooom_prefs", android.content.Context.MODE_PRIVATE)
+                .getBoolean("biometric_lock_enabled", false)
+        )
+    }
     var savedMessage by remember { mutableStateOf("") }
 
     val ringtonePickerLauncher = rememberLauncherForActivityResult(
@@ -428,6 +436,28 @@ fun SettingsScreen(
                         Text("Kirim Tanda Dibaca (Read Receipts)")
                         Switch(checked = readReceiptsEnabled, onCheckedChange = { readReceiptsEnabled = it })
                     }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Keamanan Biometrik (Sidik Jari / Wajah)")
+                            Text("Kunci aplikasi saat dibuka", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = biometricLockEnabled,
+                            onCheckedChange = {
+                                biometricLockEnabled = it
+                                context.getSharedPreferences("randooom_prefs", android.content.Context.MODE_PRIVATE)
+                                    .edit().putBoolean("biometric_lock_enabled", it).apply()
+                                savedMessage = if (it) "✓ Kunci biometrik diaktifkan." else "Kunci biometrik dimatikan."
+                            }
+                        )
+                    }
                 }
             }
 
@@ -444,8 +474,71 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("Nikmati keRandoooman dengan Randooom!", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Versi Aplikasi: v2.0.1", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    Text("Versi Aplikasi: v2.0.2", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
                     Text("Dev. Sixcy", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                    if (onCheckUpdate != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        var updateMsg by remember { mutableStateOf("") }
+                        var downloadUrl by remember { mutableStateOf("") }
+                        var hasNewVersion by remember { mutableStateOf(false) }
+                        var showUpdateDialog by remember { mutableStateOf(false) }
+                        var isCheckingUpdate by remember { mutableStateOf(false) }
+
+                        OutlinedButton(
+                            onClick = {
+                                isCheckingUpdate = true
+                                onCheckUpdate { hasUp, _, msg, url ->
+                                    isCheckingUpdate = false
+                                    hasNewVersion = hasUp
+                                    updateMsg = msg
+                                    downloadUrl = url
+                                    showUpdateDialog = true
+                                }
+                            },
+                            enabled = !isCheckingUpdate,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isCheckingUpdate) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Cek Update dari GitHub")
+                            }
+                        }
+
+                        if (showUpdateDialog) {
+                            AlertDialog(
+                                onDismissRequest = { showUpdateDialog = false },
+                                title = { Text("Pemeriksaan Pembaruan GitHub", fontWeight = FontWeight.Bold) },
+                                text = { Text(updateMsg) },
+                                confirmButton = {
+                                    if (hasNewVersion && downloadUrl.isNotBlank()) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(onClick = {
+                                                try {
+                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    context.startActivity(intent)
+                                                } catch (_: Exception) {}
+                                                showUpdateDialog = false
+                                            }) {
+                                                Text("Unduh & Update")
+                                            }
+                                            TextButton(onClick = { showUpdateDialog = false }) {
+                                                Text("Nanti")
+                                            }
+                                        }
+                                    } else {
+                                        Button(onClick = { showUpdateDialog = false }) {
+                                            Text("OK")
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
