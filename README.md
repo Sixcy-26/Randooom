@@ -5,7 +5,7 @@
 
 # Randooom
 
-**Random Group Chat Berbasis Peer-to-Peer (P2P) untuk Android**
+**Aplikasi Chat Android (Global, Grup, Privat) dengan P2P + Firebase**
 
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Language](https://img.shields.io/badge/Language-Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
@@ -16,69 +16,75 @@
 
 ## Tentang Randooom
 
-**Randooom** adalah aplikasi *random group chat* untuk perangkat Android yang menghubungkan pengguna secara spontan ke dalam obrolan global maupun ruang grup acak. Menggabungkan mesin komunikasi *peer-to-peer* (P2P) terintegrasi dengan antarmuka **Jetpack Compose (Material 3)**, Randooom dirancang untuk pengalaman mengobrol yang cepat, modern, responsif, dan dilengkapi lapisan keamanan berlapis.
-
-Identitas visual Randooom mengusung gaya modern dengan ikon gelembung percakapan berwarna ungu, coral, dan biru yang tampil menonjol—baik pada tema terang maupun tema gelap (*Dark Mode*).
+**Randooom** adalah aplikasi chat Android berbasis **Kotlin + Jetpack Compose (Material 3)** dengan kombinasi **Firebase** (Auth/Firestore) dan mesin **P2P** (WebView/PeerJS) untuk fitur chat privat/call. Aplikasi ini mendukung obrolan global, grup, chat privat, notifikasi pesan, backup/restore chat, serta pengecekan update aplikasi dari GitHub Releases.
 
 ## Fitur Utama
 
-* **Random Group Chat & Global Chat:** Masuk ke ruang obrolan global atau bergabung dengan grup acak secara instan untuk berdiskusi dan berkenalan dengan pengguna lain.
-* **Mesin Peer-to-Peer (P2P) Terintegrasi:** Dilengkapi modul `peer_engine.html` tertanam untuk mendukung komunikasi P2P dan menjaga privasi percakapan dengan enkripsi P2P.
-* **Autentikasi Modern & Fleksibel:** Mendukung **Google Sign-In**, **Android Credential Manager** (termasuk dukungan *passkey*), dan autentikasi berbasis kata sandi melalui **Firebase Authentication**.
-* **Keamanan Biometrik Perangkat:** Integrasi **AndroidX Biometric** untuk verifikasi sidik jari maupun kunci layar perangkat (PIN, pola, atau sandi) guna melindungi akses pengguna.
-* **Perlindungan Anti-Bot & Integritas Aplikasi:** Menggunakan **Google Play Integrity API** dan **reCAPTCHA** untuk meminimalkan penyalahgunaan akun maupun bot di dalam ruang obrolan.
-* **Profil & Preferensi Lokal Cepat:** Pengelolaan profil pengguna serta penyimpanan pengaturan lokal yang efisien menggunakan **Jetpack DataStore Preferences**.
-* **Berbagi Gambar & Media:** Mendukung penyimpanan cloud melalui **Firebase Storage** serta mekanisme berbagi berkas gambar aman menggunakan **FileProvider**.
-* **Material 3, Material You & Dark Mode:** Antarmuka adaptif berbasis **Material 3** lengkap dengan dukungan **Dynamic Color** (Android 12+) dan aset visual header khusus mode malam.
-* **Analitik & Pemantauan Stabilitas:** Terintegrasi dengan **Firebase Analytics** dan **Firebase Crashlytics** untuk membantu pelacakan performa dan perbaikan bug secara cepat.
+- **Global Chat (Randooom):** Obrolan global untuk semua pengguna.
+- **Group Chat:** Buat grup, undang anggota, dan kirim pesan/reaction/media/ping di grup.
+- **Private Chat (P2P):** Chat privat antar pengguna dengan koneksi P2P (PeerJS via WebView engine).
+- **Panggilan (Call):** Dukungan panggilan suara/video melalui engine P2P (permission camera/microphone).
+- **Autentikasi:** Login/register email & password (Firebase Auth) dan Google Sign-In (Credential Manager + Google ID).
+- **Profil Pengguna:** Ubah nama, status, dan foto profil (crop/kompres).
+- **Keamanan Biometrik (App Lock):** Opsi kunci aplikasi dengan biometrik/pin perangkat. Saat aktif, sebelum autentikasi berhasil aplikasi hanya menampilkan layar logo (menu utama tidak bisa diakses).
+- **Notifikasi Chat:** Notifikasi pesan privat/grup/global dengan pengaturan mute dan nada notifikasi per kategori.
+- **Foreground Service Keep-Alive:** Service foreground untuk menjaga notifikasi/chat tetap aktif.
+- **Backup & Restore Chat:** Simpan dan pulihkan riwayat chat ke/dari file JSON.
+- **Auto Cek Update + Notifikasi:** Aplikasi mengecek update dari GitHub Releases (saat dibuka/kembali ke foreground dan berkala saat service aktif), lalu menampilkan notifikasi jika ada versi baru.
+- **Cek Update Manual:** Tombol cek update di halaman Pengaturan.
 
-## Arsitektur & Tech Stack
+## Tech Stack
 
-Randooom dibangun sebagai aplikasi Android modern menggunakan pendekatan *hybrid* antara UI native **Jetpack Compose** dan mesin komunikasi P2P berbasis HTML asset.
-
-| Lapisan | Teknologi / Komponen | Fungsi Utama |
+| Lapisan | Teknologi / Komponen | Keterangan |
 | :--- | :--- | :--- |
-| **Bahasa & Konkurensi** | Kotlin, Kotlin Coroutines | Pengembangan native & pemrosesan asinkron |
-| **UI & Navigasi** | Jetpack Compose, Material 3, Navigation Compose, Material You | Antarmuka deklaratif, animasi, dan navigasi antarlayar |
-| **Mesin P2P** | Embedded HTML Engine (`assets/peer_engine.html`) | Menjalankan logika inti komunikasi *peer-to-peer* |
-| **Backend & Real-Time Data** | Firebase Auth, Cloud Firestore (gRPC & Protocol Buffers), Firebase Storage | Autentikasi, sinkronisasi data, dan penyimpanan media |
-| **Keamanan & Verifikasi** | AndroidX Biometric, Credential Manager (FIDO/Passkey), Play Integrity, reCAPTCHA | Perlindungan akses, kredensial modern, dan pencegahan bot |
-| **Penyimpanan Lokal** | AndroidX DataStore Preferences | Menyimpan konfigurasi & preferensi ringan di perangkat |
-| **Monitoring** | Firebase Analytics, Firebase Crashlytics | Pelaporan crash dan pemantauan penggunaan aplikasi |
-| **Sistem & Berbagi** | FileProvider, Backup & Data Extraction Rules | Berbagi gambar aman dan pengelolaan pencadangan data Android |
+| **Bahasa** | Kotlin | Bahasa utama aplikasi Android |
+| **UI** | Jetpack Compose, Material 3, Navigation Compose | UI deklaratif dan navigasi layar |
+| **Async** | Kotlin Coroutines, Flow | Proses async dan state UI |
+| **Auth** | Firebase Authentication, Credential Manager, Google Sign-In | Login email/password dan Google |
+| **Data** | Cloud Firestore | Data user, grup, dan metadata aplikasi |
+| **P2P Engine** | WebView + `assets/peer_engine.html` (PeerJS bridge) | Koneksi P2P, pesan privat, call |
+| **Notifikasi** | Notification Channels + Foreground Service | Notifikasi chat dan update |
+| **Keamanan Lokal** | AndroidX Biometric | Kunci aplikasi biometrik |
+| **Monitoring** | Firebase Analytics, Firebase Crashlytics | Analitik dan crash reporting |
+| **Update** | GitHub Releases API (`AppUpdateChecker`) | Cek versi terbaru dan unduh APK |
 
-## Layar Utama
+## Struktur Fitur (Ringkas)
 
-* **Login & Autentikasi:** Akses cepat menggunakan akun Google, *passkey*, atau metode kredensial yang didukung.
-* **Global Chat & Group Chat:** Ruang interaksi utama untuk obrolan global maupun grup acak secara langsung.
-* **Profil Pengguna:** Pengaturan identitas akun dan preferensi aplikasi dalam tampilan gelap maupun terang.
-
-<!-- Uncomment dan sesuaikan path gambar setelah kamu mengunggah tangkapan layar ke repo
-## Tangkapan Layar
-
-| Login | Global Chat | Profil |
-| :---: | :---: | :---: |
-| <img src="screenshots/login.png" width="220" /> | <img src="screenshots/chat.png" width="220" /> | <img src="screenshots/profile.png" width="220" /> |
--->
+- **Auth / Onboarding:** Login, register, Google Sign-In, setup username Google.
+- **Main Screen:** Daftar chat/global, grup, member/friend, aksi profil/logout.
+- **Private Chat:** Pesan privat, typing status, read status, reaction, ping, call.
+- **Group Chat:** Pesan grup, reaction, ping, media/attachment.
+- **Settings:** Profil, backup/restore chat, notifikasi, biometrik lock, cek update.
 
 ## Cara Instalasi (APK)
 
 1. Buka tab **Releases** pada repositori ini.
-2. Unduh berkas `.apk` versi terbaru.
-3. Buka berkas APK di perangkat Android kamu (aktifkan opsi *Instal dari sumber tidak dikenal* jika diminta).
-4. Selesaikan proses instalasi, buka **Randooom**, lalu masuk untuk mulai mengobrol.
+2. Unduh file `.apk` versi terbaru.
+3. Install APK di perangkat Android (izinkan *Install unknown apps* jika diminta).
+4. Buka aplikasi **Randooom**, login, lalu mulai chat.
+
+## Catatan Izin Android
+
+Aplikasi menggunakan izin berikut (sesuai fitur):
+
+- `INTERNET`, `ACCESS_NETWORK_STATE` (koneksi/chat/update)
+- `POST_NOTIFICATIONS` (notifikasi chat/update, Android 13+)
+- `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` (service keep-alive)
+- `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` (fitur call/media)
+
+## Build dari Source (Singkat)
+
+1. Buka project di Android Studio.
+2. Pastikan konfigurasi Firebase (`google-services.json`) tersedia.
+3. Sync Gradle.
+4. Jalankan `:app` (debug) atau build APK.
 
 ## Catatan Privasi & Keamanan
 
-* Akses akun dilindungi oleh kombinasi **Firebase Authentication**, dukungan biometrik perangkat, serta proteksi **Play Integrity** dan **reCAPTCHA**.
-* Aplikasi memanfaatkan aturan pencadangan (`backup_rules.xml` & `data_extraction_rules.xml`) untuk mengatur data yang boleh dicadangkan sistem Android.
-* Jangan pernah membagikan kata sandi, token sesi, atau data pribadi sensitif di dalam ruang obrolan publik maupun grup acak.
-
-## Rencana Pengembangan
-
-* Peningkatan stabilitas dan optimasi koneksi *peer-to-peer* di berbagai kondisi jaringan.
-* Penyempurnaan moderasi ruang obrolan global dan grup acak.
-* Penambahan variasi kustomisasi profil dan pengalaman tema.
+- Autentikasi menggunakan Firebase Authentication.
+- Data aplikasi disimpan di Firebase Firestore (sesuai implementasi aplikasi).
+- Kunci biometrik bersifat opsional dan dapat diaktifkan dari Pengaturan.
+- Jangan membagikan kata sandi, token, atau data pribadi sensitif di ruang chat publik.
 
 ## Pengembang
 
@@ -86,4 +92,4 @@ Dikembangkan oleh **Muhammad Andhika Widyatna (Sixcy)**.
 
 ---
 
-Jika kamu menemukan bug atau punya saran fitur, silakan buka **Issue** baru di repositori ini.
+Jika kamu menemukan bug atau punya saran fitur, silakan buka **Issue** di repositori ini.
