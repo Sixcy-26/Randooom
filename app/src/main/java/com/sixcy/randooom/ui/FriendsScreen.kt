@@ -18,12 +18,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sixcy.randooom.peer.PeerMessage
 import com.sixcy.randooom.peer.PeerUser
 
 @Composable
 fun FriendsScreen(
     friends: List<PeerUser>,
     connectedPeerIds: Set<String>,
+    privateMessages: Map<String, List<PeerMessage>> = emptyMap(),
     onOpenPrivateChat: (PeerUser) -> Unit,
     onBrowseMembers: () -> Unit
 ) {
@@ -71,6 +73,7 @@ fun FriendsScreen(
             ) {
                 items(friends, key = { it.id }) { friend ->
                     val isP2pConnected = connectedPeerIds.contains(friend.id)
+                    val unreadCount = privateMessages[friend.id]?.count { it.senderId == friend.id && it.msgStatus != "read" } ?: 0
 
                     AuroraCard(
                         modifier = Modifier
@@ -83,20 +86,55 @@ fun FriendsScreen(
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            UserAvatar(
-                                name = friend.fullName,
-                                photoBase64 = friend.photoBase64,
-                                size = 46.dp
-                            )
+                            Box {
+                                UserAvatar(
+                                    name = friend.fullName,
+                                    photoBase64 = friend.photoBase64,
+                                    size = 46.dp
+                                )
+                                if (unreadCount > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = AuroraColors.Coral,
+                                        modifier = Modifier.align(Alignment.TopEnd)
+                                    ) {
+                                        Text(
+                                            text = if (unreadCount > 9) "9+" else unreadCount.toString(),
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
 
                             Spacer(modifier = Modifier.width(12.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = friend.fullName,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = friend.fullName,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (unreadCount > 0) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = AuroraColors.Coral
+                                        ) {
+                                            Text(
+                                                text = "$unreadCount baru",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = "@${friend.username}",
                                     fontSize = 12.sp,
@@ -158,4 +196,3 @@ fun FriendsScreen(
         }
     }
 }
-

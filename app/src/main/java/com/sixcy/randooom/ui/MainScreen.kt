@@ -238,6 +238,7 @@ fun MainScreen(
     chatGroups: List<ChatGroup>,
     groupChatMessages: Map<String, List<PeerMessage>>,
     peers: List<PeerUser>,
+    privateMessages: Map<String, List<PeerMessage>>,
     isOnlineConnected: Boolean,
     isP2pReady: Boolean,
     connectedPeerIds: Set<String>,
@@ -369,6 +370,7 @@ fun MainScreen(
                 1 -> FriendsScreen(
                     friends = friends,
                     connectedPeerIds = connectedPeerIds,
+                    privateMessages = privateMessages,
                     onOpenPrivateChat = onOpenPrivateChat,
                     onBrowseMembers = { selectedTab = 0 }
                 )

@@ -309,6 +309,7 @@ class MainActivity : AppCompatActivity() {
                                     chatGroups = chatGroups,
                                     groupChatMessages = groupChatMessages,
                                     peers = peers,
+                                    privateMessages = privateMessagesMap,
                                     isOnlineConnected = isOnlineConnected,
                                     isP2pReady = isP2pReady,
                                     connectedPeerIds = connectedPeerIds,
