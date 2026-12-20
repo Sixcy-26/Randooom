@@ -123,9 +123,21 @@ class MainActivity : AppCompatActivity() {
         val req = pendingWebPermissionRequest
         pendingWebPermissionRequest = null
         if (req != null) {
-            val granted = grants.values.all { it }
-            if (granted) {
-                req.grant(req.resources)
+            val audioOk = grants[Manifest.permission.RECORD_AUDIO] == true ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val cameraOk = grants[Manifest.permission.CAMERA] == true ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+            val grantedResources = req.resources.filter { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> audioOk
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> cameraOk
+                    else -> false
+                }
+            }.toTypedArray()
+
+            if (grantedResources.isNotEmpty()) {
+                req.grant(grantedResources)
             } else {
                 req.deny()
             }

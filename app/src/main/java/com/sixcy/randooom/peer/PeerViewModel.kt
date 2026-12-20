@@ -1619,6 +1619,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
     fun startCall(targetPeerId: String, video: Boolean) {
         val cleanTarget = targetPeerId.trim().lowercase()
         if (cleanTarget.isEmpty()) return
+        if (webView == null || !_isEngineReady.value) {
+            _onlineError.value = "Engine P2P belum siap. Mohon tunggu sebentar."
+            return
+        }
+        if (_activeCall.value != null) return
         val name = _peers.value.firstOrNull { it.id == cleanTarget }?.fullName ?: cleanTarget
         _activeCall.value = CallUiState(peerId = cleanTarget, peerName = name, isVideo = video, status = "outgoing")
         executeJs("startCall(${jsArg(cleanTarget)}, ${if (video) "true" else "false"})")
@@ -1626,17 +1631,26 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
 
     fun acceptIncomingCall() {
         val call = _activeCall.value ?: return
+        if (webView == null) {
+            _onlineError.value = "Engine panggilan belum siap. Coba lagi."
+            com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
+            _activeCall.value = null
+            return
+        }
+        com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
         _activeCall.value = call.copy(status = "connecting")
         executeJs("acceptCall(${if (call.isVideo) "true" else "false"})")
     }
 
     fun rejectIncomingCall() {
         val call = _activeCall.value ?: return
+        com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
         executeJs("rejectCall()")
         _activeCall.value = null
     }
 
     fun endCall() {
+        com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
         executeJs("endCall()")
         _activeCall.value = null
     }
@@ -1844,21 +1858,29 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
     private fun notifyIncoming(msg: PeerMessage, isGroup: Boolean, groupName: String? = null, notifType: String? = null) {
         val myId = _currentUser.value?.id ?: return
         if (msg.senderId == myId || msg.senderId == "system") return
-        if (com.sixcy.randooom.notif.ChatNotifications.isAppInForeground) return
         val title = if (isGroup) (groupName ?: "Randooom") else msg.senderName
+        val isPing = msg.type == "ping" || msg.content == "CUY!!"
+        val type = notifType ?: if (isGroup) "group" else "private"
+        if (isPing && com.sixcy.randooom.notif.ChatNotifications.isAppInForeground) {
+            if (!com.sixcy.randooom.notif.ChatNotifications.isMuted(getApplication(), type) &&
+                com.sixcy.randooom.notif.ChatNotifications.isVibrationEnabled(getApplication(), type)
+            ) {
+                com.sixcy.randooom.notif.ChatNotifications.vibrateDevice(getApplication(), longArrayOf(0, 200, 100, 200, 100, 400))
+            }
+        }
         val body = when (msg.type) {
             "image" -> "${msg.senderName}: mengirim foto"
             "video" -> "${msg.senderName}: mengirim video"
             "ping" -> msg.content
             else -> if (isGroup) "${msg.senderName}: ${msg.content}" else msg.content
         }
-        val type = notifType ?: if (isGroup) "group" else "private"
         com.sixcy.randooom.notif.ChatNotifications.showMessageNotification(
             getApplication(),
             key = if (isGroup) "group_${msg.groupId ?: "global"}_${msg.id}" else "dm_${msg.senderId}_${msg.id}",
             title = title,
             body = body,
-            type = type
+            type = type,
+            isPing = isPing
         )
     }
 
@@ -1997,6 +2019,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
             _isP2pReady.value = false
         }
         // Avoid noisy toast for expected offline target peer during auto-connect
+        if (errorType == "call-error") {
+            com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
+            _activeCall.value = null
+            _onlineError.value = "Panggilan gagal: $message"
+            return
+        }
         if (errorType != "peer-unavailable") {
             _onlineError.value = "Koneksi chat ($errorType): $message"
         }
@@ -2006,14 +2034,27 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             val name = _peers.value.firstOrNull { it.id == peerId }?.fullName ?: peerId
             _activeCall.value = CallUiState(peerId = peerId, peerName = name, isVideo = isVideo, status = "incoming")
+            com.sixcy.randooom.notif.ChatNotifications.showIncomingCallNotification(
+                getApplication(),
+                callerName = name,
+                isVideo = isVideo
+            )
         }
     }
 
     override fun onCallState(peerId: String, state: String, isVideo: Boolean) {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             when (state) {
-                "ended" -> _activeCall.value = null
-                "connected", "outgoing", "connecting" -> {
+                "ended" -> {
+                    com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
+                    _activeCall.value = null
+                }
+                "connected" -> {
+                    com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
+                    val name = _peers.value.firstOrNull { it.id == peerId }?.fullName ?: peerId
+                    _activeCall.value = CallUiState(peerId = peerId, peerName = name, isVideo = isVideo, status = state)
+                }
+                "outgoing", "connecting" -> {
                     val name = _peers.value.firstOrNull { it.id == peerId }?.fullName ?: peerId
                     _activeCall.value = CallUiState(peerId = peerId, peerName = name, isVideo = isVideo, status = state)
                 }

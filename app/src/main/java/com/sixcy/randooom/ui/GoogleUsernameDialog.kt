@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,12 +44,16 @@ fun GoogleUsernameDialog(
 
     AlertDialog(
         onDismissRequest = {},
+        containerColor = Color(0xFF13183B),
+        titleContentColor = AuroraColors.Ink,
+        textContentColor = AuroraColors.Muted,
+        shape = RoundedCornerShape(24.dp),
         properties = DialogProperties(
             dismissOnBackPress = false,
             dismissOnClickOutside = false
         ),
         title = {
-            Text(text = "Buat ID Username Unik", fontWeight = FontWeight.Bold)
+            Text(text = "Buat ID Username Unik", fontWeight = FontWeight.Bold, color = AuroraColors.Ink)
         },
         text = {
             Column(

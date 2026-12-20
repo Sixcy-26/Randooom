@@ -33,13 +33,13 @@ data class PeerMessage(
         if (groupId != null) {
             json.put("groupId", groupId)
         }
-        json.put("content", content)
+        json.put("content", EncryptionHelper.encrypt(content))
         json.put("timestamp", timestamp)
         json.put("msgStatus", msgStatus)
         json.put("isTyping", isTyping)
         if (replyToId != null) json.put("replyToId", replyToId)
         if (replyToName != null) json.put("replyToName", replyToName)
-        if (replyToContent != null) json.put("replyToContent", replyToContent)
+        if (replyToContent != null) json.put("replyToContent", EncryptionHelper.encrypt(replyToContent))
         if (reactions.isNotEmpty()) {
             val r = JSONObject()
             reactions.forEach { (k, v) -> r.put(k, v) }
@@ -55,7 +55,7 @@ data class PeerMessage(
             "senderId" to senderId,
             "senderName" to senderName,
             "senderUsername" to senderUsername,
-            "content" to content,
+            "content" to EncryptionHelper.encrypt(content),
             "timestamp" to timestamp,
             "msgStatus" to msgStatus,
             "isTyping" to isTyping
@@ -64,7 +64,7 @@ data class PeerMessage(
         if (groupId != null) map["groupId"] = groupId
         if (replyToId != null) map["replyToId"] = replyToId
         if (replyToName != null) map["replyToName"] = replyToName
-        if (replyToContent != null) map["replyToContent"] = replyToContent
+        if (replyToContent != null) map["replyToContent"] = EncryptionHelper.encrypt(replyToContent)
         if (reactions.isNotEmpty()) map["reactions"] = reactions
         return map
     }
@@ -94,6 +94,9 @@ data class PeerMessage(
                     // ignore legacy string format
                 }
             }
+            val rawContent = data["content"] as? String ?: data["text"] as? String ?: ""
+            val rawReplyContent = data["replyToContent"] as? String
+
             return PeerMessage(
                 id = idValue,
                 type = data["type"] as? String ?: "group",
@@ -102,7 +105,7 @@ data class PeerMessage(
                 senderUsername = data["senderUsername"] as? String ?: "",
                 targetId = data["targetId"] as? String,
                 groupId = data["groupId"] as? String,
-                content = data["content"] as? String ?: data["text"] as? String ?: "",
+                content = EncryptionHelper.decrypt(rawContent),
                 timestamp = when (val ts = data["timestamp"]) {
                     is Long -> ts
                     is Int -> ts.toLong()
@@ -114,7 +117,7 @@ data class PeerMessage(
                 isTyping = data["isTyping"] as? Boolean ?: false,
                 replyToId = data["replyToId"] as? String,
                 replyToName = data["replyToName"] as? String,
-                replyToContent = data["replyToContent"] as? String,
+                replyToContent = rawReplyContent?.let { EncryptionHelper.decrypt(it) },
                 reactions = reactions
             )
         }
@@ -132,6 +135,9 @@ data class PeerMessage(
                         if (k.isNotBlank() && v.isNotBlank()) reactions[k] = v
                     }
                 }
+                val rawContent = json.optString("content", json.optString("text", ""))
+                val rawReplyContent = if (json.has("replyToContent") && !json.isNull("replyToContent")) json.getString("replyToContent") else null
+
                 PeerMessage(
                     id = json.optString("id", UUID.randomUUID().toString()),
                     type = json.optString("type", "group"),
@@ -140,13 +146,13 @@ data class PeerMessage(
                     senderUsername = json.optString("senderUsername", ""),
                     targetId = if (json.has("targetId") && !json.isNull("targetId")) json.getString("targetId") else null,
                     groupId = if (json.has("groupId") && !json.isNull("groupId")) json.getString("groupId") else null,
-                    content = json.optString("content", json.optString("text", "")),
+                    content = EncryptionHelper.decrypt(rawContent),
                     timestamp = json.optLong("timestamp", System.currentTimeMillis()),
                     msgStatus = json.optString("msgStatus", "sent"),
                     isTyping = json.optBoolean("isTyping", false),
                     replyToId = if (json.has("replyToId") && !json.isNull("replyToId")) json.getString("replyToId") else null,
                     replyToName = if (json.has("replyToName") && !json.isNull("replyToName")) json.getString("replyToName") else null,
-                    replyToContent = if (json.has("replyToContent") && !json.isNull("replyToContent")) json.getString("replyToContent") else null,
+                    replyToContent = rawReplyContent?.let { EncryptionHelper.decrypt(it) },
                     reactions = reactions
                 )
             } catch (e: Exception) {

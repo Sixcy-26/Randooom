@@ -183,7 +183,11 @@ private fun CreateGroupDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        title = { Text("Buat Grup Baru", fontWeight = FontWeight.Bold) },
+        containerColor = Color(0xFF13183B),
+        titleContentColor = AuroraColors.Ink,
+        textContentColor = AuroraColors.Ink,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Buat Grup Baru", fontWeight = FontWeight.Bold, color = AuroraColors.Ink) },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
@@ -312,7 +316,11 @@ private fun InviteToGroupDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        title = { Text("Undang ke ${group.name}", fontWeight = FontWeight.Bold) },
+        containerColor = Color(0xFF13183B),
+        titleContentColor = AuroraColors.Ink,
+        textContentColor = AuroraColors.Ink,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Undang ke ${group.name}", fontWeight = FontWeight.Bold, color = AuroraColors.Ink) },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text("Pilih teman untuk diundang sebagai anggota.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

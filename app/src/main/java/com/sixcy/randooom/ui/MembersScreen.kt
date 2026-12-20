@@ -39,7 +39,11 @@ fun MembersScreen(
     if (showStatusDialog && currentUser != null) {
         AlertDialog(
             onDismissRequest = { showStatusDialog = false },
-            title = { Text("Ubah Pesan Status") },
+            containerColor = Color(0xFF13183B),
+            titleContentColor = AuroraColors.Ink,
+            textContentColor = AuroraColors.Ink,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Ubah Pesan Status", fontWeight = FontWeight.Bold, color = AuroraColors.Ink) },
             text = {
                 OutlinedTextField(
                     value = newStatusText,
@@ -70,7 +74,11 @@ fun MembersScreen(
     if (selected != null) {
         AlertDialog(
             onDismissRequest = { selectedPeer = null },
-            title = { Text("Profil Pengguna", fontWeight = FontWeight.Bold) },
+            containerColor = Color(0xFF13183B),
+            titleContentColor = AuroraColors.Ink,
+            textContentColor = AuroraColors.Ink,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Profil Pengguna", fontWeight = FontWeight.Bold, color = AuroraColors.Ink) },
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth(),

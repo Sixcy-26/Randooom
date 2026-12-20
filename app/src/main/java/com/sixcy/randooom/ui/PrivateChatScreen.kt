@@ -482,48 +482,65 @@ fun PrivateChatScreen(
             if (actionMsg != null) {
                 AlertDialog(
                     onDismissRequest = { selectedMessage = null },
-                    title = { Text("Aksi Pesan") },
+                    containerColor = Color(0xFF13183B),
+                    titleContentColor = AuroraColors.Ink,
+                    textContentColor = AuroraColors.Ink,
+                    shape = RoundedCornerShape(24.dp),
+                    title = { Text("Aksi Pesan", fontWeight = FontWeight.Bold, color = AuroraColors.Ink) },
                     text = {
                         Column {
-                            TextButton(onClick = {
-                                replyTo = actionMsg
-                                selectedMessage = null
-                            }) {
+                            TextButton(
+                                onClick = {
+                                    replyTo = actionMsg
+                                    selectedMessage = null
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = AuroraColors.Cyan)
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Balas")
+                                Text("Balas", fontWeight = FontWeight.SemiBold)
                             }
-                            TextButton(onClick = {
-                                clipboard.setText(AnnotatedString(actionMsg.content))
-                                selectedMessage = null
-                            }) {
+                            TextButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(actionMsg.content))
+                                    selectedMessage = null
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = AuroraColors.Ink)
+                            ) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Salin")
+                                Text("Salin", fontWeight = FontWeight.SemiBold)
                             }
                             if (actionMsg.type == "image" && actionMsg.content.startsWith("data:image")) {
-                                TextButton(onClick = {
-                                    saveImageMessage(actionMsg)
-                                    selectedMessage = null
-                                }) {
+                                TextButton(
+                                    onClick = {
+                                        saveImageMessage(actionMsg)
+                                        selectedMessage = null
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = AuroraColors.Teal)
+                                ) {
                                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Simpan foto")
+                                    Text("Simpan foto", fontWeight = FontWeight.SemiBold)
                                 }
                             }
+                            Spacer(modifier = Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("👍", "❤️", "😂", "🔥", "😮").forEach { emoji ->
                                     TextButton(onClick = {
                                         onSendReaction(actionMsg.id, emoji)
                                         selectedMessage = null
-                                    }) { Text(emoji) }
+                                    }) { Text(emoji, fontSize = 18.sp) }
                                 }
                             }
                         }
                     },
                     confirmButton = {},
                     dismissButton = {
-                        TextButton(onClick = { selectedMessage = null }) { Text("Tutup") }
+                        TextButton(
+                            onClick = { selectedMessage = null },
+                            colors = ButtonDefaults.textButtonColors(contentColor = AuroraColors.Muted)
+                        ) { Text("Tutup") }
                     }
                 )
             }
@@ -531,35 +548,49 @@ fun PrivateChatScreen(
             if (showMediaPicker) {
                 AlertDialog(
                     onDismissRequest = { showMediaPicker = false },
-                    title = { Text("Kirim Foto / Video") },
-                    text = { Text("Pilih sumber media") },
+                    containerColor = Color(0xFF13183B),
+                    titleContentColor = AuroraColors.Ink,
+                    textContentColor = AuroraColors.Muted,
+                    iconContentColor = AuroraColors.Cyan,
+                    shape = RoundedCornerShape(24.dp),
+                    title = { Text("Kirim Foto / Video", fontWeight = FontWeight.Bold, color = AuroraColors.Ink) },
+                    text = { Text("Pilih sumber media untuk dikirim:", color = AuroraColors.Muted) },
                     confirmButton = {
-                        TextButton(onClick = {
-                            showMediaPicker = false
-                            launchCamera(false)
-                        }) {
+                        TextButton(
+                            onClick = {
+                                showMediaPicker = false
+                                launchCamera(false)
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = AuroraColors.Cyan)
+                        ) {
                             Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Kamera Foto")
+                            Text("Kamera Foto", fontWeight = FontWeight.SemiBold)
                         }
                     },
                     dismissButton = {
                         Row {
-                            TextButton(onClick = {
-                                showMediaPicker = false
-                                launchCamera(true)
-                            }) {
+                            TextButton(
+                                onClick = {
+                                    showMediaPicker = false
+                                    launchCamera(true)
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = AuroraColors.Cyan)
+                            ) {
                                 Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Kamera Video")
+                                Text("Kamera Video", fontWeight = FontWeight.SemiBold)
                             }
-                            TextButton(onClick = {
-                                showMediaPicker = false
-                                galleryLauncher.launch(arrayOf("image/*", "video/*"))
-                            }) {
+                            TextButton(
+                                onClick = {
+                                    showMediaPicker = false
+                                    galleryLauncher.launch(arrayOf("image/*", "video/*"))
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = AuroraColors.Cyan)
+                            ) {
                                 Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Galeri")
+                                Text("Galeri", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

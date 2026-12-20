@@ -112,9 +112,9 @@ service cloud.firestore {
     }
 
     function isValidGroup(data) {
-      let fields = ['id', 'name', 'memberIds', 'createdBy', 'createdAt'];
+      let fields = ['id', 'name', 'memberIds', 'createdBy', 'createdAt', 'adminIds'];
       return hasOnlyAllowedFields(data, fields) &&
-        hasRequiredFields(data, fields) &&
+        hasRequiredFields(data, ['id', 'name', 'memberIds', 'createdBy', 'createdAt']) &&
         data.id is string &&
         data.id.size() >= 1 &&
         data.name is string &&
@@ -124,8 +124,11 @@ service cloud.firestore {
         data.memberIds.size() >= 1 &&
         data.memberIds.size() <= 100 &&
         data.createdBy is string &&
+        data.createdBy.size() >= 1 &&
+        data.createdBy.size() <= 64 &&
         data.createdAt is int &&
-        data.createdAt > 0;
+        data.createdAt > 0 &&
+        (!('adminIds' in data) || (data.adminIds is list && data.adminIds.size() <= 100));
     }
 
     // ===============================================================
@@ -175,7 +178,17 @@ service cloud.firestore {
     // Grup bisa dibaca & dibuat/diperbarui oleh pengguna yang sudah login.
     match /groups/{groupId} {
       allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated() && isValidGroup(request.resource.data);
+      allow create: if isAuthenticated() &&
+        isValidGroup(request.resource.data) &&
+        request.resource.data.id == groupId &&
+        ownsUsername(request.resource.data.createdBy) &&
+        request.resource.data.memberIds.hasAny([request.resource.data.createdBy]);
+      allow update: if isAuthenticated() &&
+        isValidGroup(request.resource.data) &&
+        request.resource.data.id == groupId &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.createdBy == resource.data.createdBy &&
+        request.resource.data.createdAt == resource.data.createdAt;
       allow delete: if false;
     }
 

@@ -22,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,9 +51,15 @@ fun SettingsScreen(
     var mutePrivate by remember { mutableStateOf(ChatNotifications.isMuted(context, "private")) }
     var muteGroup by remember { mutableStateOf(ChatNotifications.isMuted(context, "group")) }
     var muteGlobal by remember { mutableStateOf(ChatNotifications.isMuted(context, "global")) }
+    var muteCalls by remember { mutableStateOf(ChatNotifications.isMuted(context, "calls")) }
     var soundPrivate by remember { mutableStateOf(ChatNotifications.getSoundName(context, "private")) }
     var soundGroup by remember { mutableStateOf(ChatNotifications.getSoundName(context, "group")) }
     var soundGlobal by remember { mutableStateOf(ChatNotifications.getSoundName(context, "global")) }
+    var soundCalls by remember { mutableStateOf(ChatNotifications.getSoundName(context, "calls")) }
+    var vibratePrivate by remember { mutableStateOf(ChatNotifications.isVibrationEnabled(context, "private")) }
+    var vibrateGroup by remember { mutableStateOf(ChatNotifications.isVibrationEnabled(context, "group")) }
+    var vibrateGlobal by remember { mutableStateOf(ChatNotifications.isVibrationEnabled(context, "global")) }
+    var vibrateCalls by remember { mutableStateOf(ChatNotifications.isVibrationEnabled(context, "calls")) }
     var editingSoundType by remember { mutableStateOf("private") }
     var vibrationEnabled by remember { mutableStateOf(true) }
     var typingIndicatorEnabled by remember { mutableStateOf(true) }
@@ -83,16 +90,18 @@ fun SettingsScreen(
                     "private" -> soundPrivate = title
                     "group" -> soundGroup = title
                     "global" -> soundGlobal = title
+                    "calls" -> soundCalls = title
                 }
-                savedMessage = "Nada notifikasi diubah."
+                savedMessage = "Nada / Ringtone berhasil diubah."
             } else {
                 ChatNotifications.setSound(context, type, "none", "Silent")
                 when (type) {
                     "private" -> soundPrivate = "Silent"
                     "group" -> soundGroup = "Silent"
                     "global" -> soundGlobal = "Silent"
+                    "calls" -> soundCalls = "Silent"
                 }
-                savedMessage = "Nada notifikasi dimatikan (silent)."
+                savedMessage = "Nada dimatikan (silent)."
             }
         }
     }
@@ -352,23 +361,59 @@ fun SettingsScreen(
                     fun NotifRow(
                         label: String,
                         muted: Boolean,
+                        vibrate: Boolean,
                         sound: String,
                         onMuteChange: (Boolean) -> Unit,
-                        onPickSound: () -> Unit
+                        onVibrateChange: (Boolean) -> Unit,
+                        onPickSound: (() -> Unit)? = null
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                Text("Nada: $sound", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AuroraColors.Ink)
+                                    if (sound.isNotEmpty()) {
+                                        Text("Nada: $sound", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                if (onPickSound != null) {
+                                    TextButton(onClick = onPickSound) {
+                                        Text("Nada", color = AuroraColors.Cyan, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
-                            TextButton(onClick = onPickSound) { Text("Nada") }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Silent", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Switch(checked = muted, onCheckedChange = onMuteChange)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Getar", fontSize = 12.sp, color = AuroraColors.Muted)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Switch(
+                                        checked = vibrate,
+                                        onCheckedChange = onVibrateChange
+                                    )
+                                }
+                                if (onPickSound != null) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Silent", fontSize = 12.sp, color = AuroraColors.Muted)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Switch(
+                                            checked = muted,
+                                            onCheckedChange = onMuteChange
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -376,9 +421,11 @@ fun SettingsScreen(
                     fun openPicker(type: String) {
                         editingSoundType = type
                         val existing = ChatNotifications.getSoundUri(context, type)
+                        val rType = if (type == "calls") RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION
+                        val title = if (type == "calls") "Pilih ringtone panggilan" else "Pilih nada notifikasi"
                         val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Pilih nada notifikasi")
+                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, rType)
+                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, title)
                             putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
                             putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
                             if (existing.isNotBlank() && existing != "none") {
@@ -391,23 +438,41 @@ fun SettingsScreen(
                     NotifRow(
                         label = "Chat Pribadi",
                         muted = mutePrivate,
+                        vibrate = vibratePrivate,
                         sound = soundPrivate,
                         onMuteChange = { mutePrivate = it; ChatNotifications.setMuted(context, "private", it) },
+                        onVibrateChange = { vibratePrivate = it; ChatNotifications.setVibrationEnabled(context, "private", it) },
                         onPickSound = { openPicker("private") }
                     )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = AuroraColors.Line)
                     NotifRow(
                         label = "Chat Grup",
                         muted = muteGroup,
+                        vibrate = vibrateGroup,
                         sound = soundGroup,
                         onMuteChange = { muteGroup = it; ChatNotifications.setMuted(context, "group", it) },
+                        onVibrateChange = { vibrateGroup = it; ChatNotifications.setVibrationEnabled(context, "group", it) },
                         onPickSound = { openPicker("group") }
                     )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = AuroraColors.Line)
                     NotifRow(
-                        label = "Randooom",
+                        label = "Pesan Randooom",
                         muted = muteGlobal,
+                        vibrate = vibrateGlobal,
                         sound = soundGlobal,
                         onMuteChange = { muteGlobal = it; ChatNotifications.setMuted(context, "global", it) },
+                        onVibrateChange = { vibrateGlobal = it; ChatNotifications.setVibrationEnabled(context, "global", it) },
                         onPickSound = { openPicker("global") }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = AuroraColors.Line)
+                    NotifRow(
+                        label = "Panggilan Masuk",
+                        muted = muteCalls,
+                        vibrate = vibrateCalls,
+                        sound = soundCalls,
+                        onMuteChange = { muteCalls = it; ChatNotifications.setMuted(context, "calls", it) },
+                        onVibrateChange = { vibrateCalls = it; ChatNotifications.setVibrationEnabled(context, "calls", it) },
+                        onPickSound = { openPicker("calls") }
                     )
                 }
             }
@@ -523,7 +588,11 @@ fun SettingsScreen(
                         if (showUpdateDialog) {
                             AlertDialog(
                                 onDismissRequest = { showUpdateDialog = false },
-                                title = { Text("Pemeriksaan Pembaruan GitHub", fontWeight = FontWeight.Bold) },
+                                containerColor = Color(0xFF13183B),
+                                titleContentColor = AuroraColors.Ink,
+                                textContentColor = AuroraColors.Muted,
+                                shape = RoundedCornerShape(24.dp),
+                                title = { Text("Pemeriksaan Pembaruan GitHub", fontWeight = FontWeight.Bold, color = AuroraColors.Ink) },
                                 text = { Text(updateMsg) },
                                 confirmButton = {
                                     if (hasNewVersion && downloadUrl.isNotBlank()) {
