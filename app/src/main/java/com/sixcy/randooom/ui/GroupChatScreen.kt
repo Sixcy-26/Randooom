@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoCamera
+import com.sixcy.randooom.peer.ProfilePhotoHelper
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
@@ -357,7 +358,7 @@ fun GroupChatScreen(
                                         Base64.decode(base64, Base64.DEFAULT)
                                     }.getOrNull()
                                 }
-                                val bitmap = remember(msg.id) { bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+                                val bitmap = remember(msg.id) { bytes?.let { ProfilePhotoHelper.decodeSampledBitmap(it, 400) } }
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
