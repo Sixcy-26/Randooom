@@ -1,0 +1,453 @@
+package com.sixcy.randooom.ui
+
+import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sixcy.randooom.notif.ChatNotifications
+import com.sixcy.randooom.peer.PeerUser
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    currentUser: PeerUser?,
+    onBack: () -> Unit,
+    onUpdateFullName: (String) -> Unit,
+    onUpdateStatus: (String) -> Unit,
+    onUpdateProfilePhoto: (String) -> Unit,
+    onExportBackup: () -> String,
+    onRestoreBackup: (String) -> Boolean
+) {
+    val context = LocalContext.current
+    var fullNameInput by remember { mutableStateOf(currentUser?.fullName ?: "") }
+    var statusInput by remember { mutableStateOf(currentUser?.statusMessage ?: "") }
+    var mutePrivate by remember { mutableStateOf(ChatNotifications.isMuted(context, "private")) }
+    var muteGroup by remember { mutableStateOf(ChatNotifications.isMuted(context, "group")) }
+    var muteGlobal by remember { mutableStateOf(ChatNotifications.isMuted(context, "global")) }
+    var soundPrivate by remember { mutableStateOf(ChatNotifications.getSoundName(context, "private")) }
+    var soundGroup by remember { mutableStateOf(ChatNotifications.getSoundName(context, "group")) }
+    var soundGlobal by remember { mutableStateOf(ChatNotifications.getSoundName(context, "global")) }
+    var editingSoundType by remember { mutableStateOf("private") }
+    var vibrationEnabled by remember { mutableStateOf(true) }
+    var typingIndicatorEnabled by remember { mutableStateOf(true) }
+    var readReceiptsEnabled by remember { mutableStateOf(true) }
+    var savedMessage by remember { mutableStateOf("") }
+
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val uri = result.data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            val type = editingSoundType
+            if (uri != null) {
+                val title = RingtoneManager.getRingtone(context, uri)?.getTitle(context) ?: "Custom"
+                ChatNotifications.setSound(context, type, uri.toString(), title)
+                when (type) {
+                    "private" -> soundPrivate = title
+                    "group" -> soundGroup = title
+                    "global" -> soundGlobal = title
+                }
+                savedMessage = "Nada notifikasi diubah."
+            } else {
+                ChatNotifications.setSound(context, type, "none", "Silent")
+                when (type) {
+                    "private" -> soundPrivate = "Silent"
+                    "group" -> soundGroup = "Silent"
+                    "global" -> soundGlobal = "Silent"
+                }
+                savedMessage = "Nada notifikasi dimatikan (silent)."
+            }
+        }
+    }
+
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val output = context.contentResolver.openOutputStream(uri)
+            if (output == null) {
+                savedMessage = "❌ Gagal menyimpan backup: file tidak dapat dibuka."
+                return@rememberLauncherForActivityResult
+            }
+            output.use { stream ->
+                stream.write(onExportBackup().toByteArray(Charsets.UTF_8))
+                stream.flush()
+            }
+            savedMessage = "✓ Backup chat tersimpan di perangkat (${uri.lastPathSegment ?: "file"})."
+        } catch (e: Exception) {
+            savedMessage = "❌ Gagal menyimpan backup: ${e.message ?: "error tidak diketahui"}"
+        }
+    }
+
+    val backupRestoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+            if (input == null) {
+                savedMessage = "❌ Gagal membaca file backup."
+                return@rememberLauncherForActivityResult
+            }
+            val json = input.use { it.readBytes().toString(Charsets.UTF_8) }
+            val success = onRestoreBackup(json)
+            savedMessage = if (success) {
+                "✓ Riwayat chat berhasil direstore dari ${uri.lastPathSegment ?: "file"}."
+            } else {
+                "❌ File backup tidak valid atau rusak."
+            }
+        } catch (e: Exception) {
+            savedMessage = "❌ Gagal restore: ${e.message ?: "error tidak diketahui"}"
+        }
+    }
+
+    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            selectedImageUri = uri
+        }
+    }
+
+    val currentUri = selectedImageUri
+    if (currentUri != null) {
+        ProfilePhotoCropDialog(
+            imageUri = currentUri,
+            onDismiss = { selectedImageUri = null },
+            onCropped = { compressed ->
+                onUpdateProfilePhoto(compressed.base64)
+                selectedImageUri = null
+                savedMessage = "✓ Foto profil berhasil diperbarui & dikompres (${compressed.sizeBytes / 1024} KB)!"
+            },
+            onError = { err ->
+                savedMessage = "❌ $err"
+                selectedImageUri = null
+            }
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Pengaturan & Backup", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = AuroraColors.Glass,
+                    titleContentColor = AuroraColors.Ink
+                )
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            if (savedMessage.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = savedMessage,
+                        modifier = Modifier.padding(12.dp),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            // Section: Profile
+            AuroraCard(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(imageVector = Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Profil Pengguna", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            UserAvatar(
+                                name = currentUser?.fullName ?: "User",
+                                photoBase64 = currentUser?.photoBase64,
+                                size = 88.dp,
+                                fontSize = 32.sp
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { photoPickerLauncher.launch("image/*") },
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Ganti Foto Profil (1:1)")
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = currentUser?.username ?: "",
+                        onValueChange = {},
+                        enabled = false,
+                        label = { Text("Username (ID Login)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = fullNameInput,
+                        onValueChange = { fullNameInput = it },
+                        label = { Text("Nama Lengkap") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = statusInput,
+                        onValueChange = { statusInput = it },
+                        label = { Text("Pesan Status") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Button(
+                        onClick = {
+                            onUpdateFullName(fullNameInput)
+                            onUpdateStatus(statusInput)
+                            savedMessage = "✓ Profil berhasil diperbarui!"
+                        },
+                        modifier = Modifier.align(Alignment.End),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Simpan Profil")
+                    }
+                }
+            }
+
+            // Section: Chat Backup & Restore
+            AuroraCard(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(imageVector = Icons.Default.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Backup & Restore Riwayat Chat", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Simpan seluruh riwayat chat grup dan privat sebagai file JSON di perangkat, lalu pulihkan dengan memilih file backup-nya.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+                                backupExportLauncher.launch("randooom_chat_backup_$timestamp.json")
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Simpan Backup")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                backupRestoreLauncher.launch(
+                                    arrayOf("application/json", "text/plain", "*/*")
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Pulihkan File")
+                        }
+                    }
+                }
+            }
+
+            // Section: Notifications & Sound
+            AuroraCard(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(imageVector = Icons.Default.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Notifikasi & Suara", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    @Composable
+                    fun NotifRow(
+                        label: String,
+                        muted: Boolean,
+                        sound: String,
+                        onMuteChange: (Boolean) -> Unit,
+                        onPickSound: () -> Unit
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text("Nada: $sound", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = onPickSound) { Text("Nada") }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Silent", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Switch(checked = muted, onCheckedChange = onMuteChange)
+                            }
+                        }
+                    }
+
+                    fun openPicker(type: String) {
+                        editingSoundType = type
+                        val existing = ChatNotifications.getSoundUri(context, type)
+                        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Pilih nada notifikasi")
+                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                            if (existing.isNotBlank() && existing != "none") {
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(existing))
+                            }
+                        }
+                        ringtonePickerLauncher.launch(intent)
+                    }
+
+                    NotifRow(
+                        label = "Chat Pribadi",
+                        muted = mutePrivate,
+                        sound = soundPrivate,
+                        onMuteChange = { mutePrivate = it; ChatNotifications.setMuted(context, "private", it) },
+                        onPickSound = { openPicker("private") }
+                    )
+                    NotifRow(
+                        label = "Chat Grup",
+                        muted = muteGroup,
+                        sound = soundGroup,
+                        onMuteChange = { muteGroup = it; ChatNotifications.setMuted(context, "group", it) },
+                        onPickSound = { openPicker("group") }
+                    )
+                    NotifRow(
+                        label = "Randooom",
+                        muted = muteGlobal,
+                        sound = soundGlobal,
+                        onMuteChange = { muteGlobal = it; ChatNotifications.setMuted(context, "global", it) },
+                        onPickSound = { openPicker("global") }
+                    )
+                }
+            }
+
+            // Section: Privacy & P2P
+            AuroraCard(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(imageVector = Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Privasi P2P", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Kirim Status Mengetik (Typing)")
+                        Switch(checked = typingIndicatorEnabled, onCheckedChange = { typingIndicatorEnabled = it })
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Kirim Tanda Dibaca (Read Receipts)")
+                        Switch(checked = readReceiptsEnabled, onCheckedChange = { readReceiptsEnabled = it })
+                    }
+                }
+            }
+
+            // Section: About
+            AuroraCard(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(imageVector = Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Tentang Randooom", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Nikmati keRandoooman dengan Randooom!", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Versi Aplikasi: v2.0.1", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    Text("Dev. Sixcy", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}

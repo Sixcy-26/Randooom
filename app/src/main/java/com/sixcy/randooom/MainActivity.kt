@@ -1,0 +1,665 @@
+package com.sixcy.randooom
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import androidx.lifecycle.lifecycleScope
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.sixcy.randooom.notif.ChatNotifications
+import com.sixcy.randooom.notif.RandooomKeepAliveService
+import com.sixcy.randooom.peer.CallUiState
+import com.sixcy.randooom.peer.PeerBridge
+import com.sixcy.randooom.peer.PeerUser
+import com.sixcy.randooom.peer.PeerViewModel
+import com.sixcy.randooom.ui.AuroraBackground
+import com.sixcy.randooom.ui.AuroraColors
+import com.sixcy.randooom.ui.AuthScreen
+import com.sixcy.randooom.ui.GoogleUsernameDialog
+import com.sixcy.randooom.ui.GroupChatScreen
+import com.sixcy.randooom.ui.MainScreen
+import com.sixcy.randooom.ui.PrivateChatScreen
+import com.sixcy.randooom.ui.SettingsScreen
+import kotlinx.coroutines.launch
+
+private val RandooomAuroraColors = darkColorScheme(
+    primary = AuroraColors.Violet,
+    onPrimary = Color.White,
+    primaryContainer = AuroraColors.Violet.copy(alpha = 0.24f),
+    onPrimaryContainer = AuroraColors.Ink,
+    secondary = AuroraColors.Cyan,
+    onSecondary = AuroraColors.Bg0,
+    secondaryContainer = AuroraColors.Cyan.copy(alpha = 0.14f),
+    onSecondaryContainer = AuroraColors.Cyan,
+    tertiary = AuroraColors.Coral,
+    onTertiary = Color.White,
+    background = Color.Transparent,
+    onBackground = AuroraColors.Ink,
+    surface = AuroraColors.Glass2,
+    onSurface = AuroraColors.Ink,
+    surfaceVariant = AuroraColors.Glass,
+    onSurfaceVariant = AuroraColors.Muted,
+    outline = AuroraColors.Faint,
+    error = AuroraColors.Red,
+    onError = Color.White,
+)
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: PeerViewModel by viewModels()
+    private var peerWebView: WebView? = null
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        RandooomKeepAliveService.start(this)
+    }
+
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private val callPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val req = pendingWebPermissionRequest
+        pendingWebPermissionRequest = null
+        if (req != null) {
+            val granted = grants.values.all { it }
+            if (granted) {
+                req.grant(req.resources)
+            } else {
+                req.deny()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ChatNotifications.ensureChannels(this)
+        ensureNotificationPermissionAndStartService()
+
+        setContent {
+            AuroraBackground {
+                MaterialTheme(colorScheme = RandooomAuroraColors) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = Color.Transparent
+                    ) {
+                        val navController = rememberNavController()
+
+                        val currentUser by viewModel.currentUser.collectAsState()
+                        val groupMessages by viewModel.groupMessages.collectAsState()
+                        val chatGroups by viewModel.chatGroups.collectAsState()
+                        val groupChatMessages by viewModel.groupChatMessages.collectAsState()
+                        val peers by viewModel.peers.collectAsState()
+                        val privateMessagesMap by viewModel.privateMessages.collectAsState()
+                        val typingStatusMap by viewModel.typingStatus.collectAsState()
+                        val isOnlineConnected by viewModel.isOnlineConnected.collectAsState()
+                        val isP2pReady by viewModel.isP2pReady.collectAsState()
+                        val connectedPeerIds by viewModel.connectedPeerIds.collectAsState()
+                        val onlineError by viewModel.onlineError.collectAsState()
+                        val activeCall by viewModel.activeCall.collectAsState()
+
+                        var showGoogleUsernameDialog by remember { mutableStateOf(false) }
+                        var pendingGoogleUid by remember { mutableStateOf("") }
+                        var pendingGoogleFullName by remember { mutableStateOf("") }
+                        var pendingGoogleSuggestedUsername by remember { mutableStateOf("") }
+                        var googleUsernameError by remember { mutableStateOf("") }
+                        var isSavingGoogleUsername by remember { mutableStateOf(false) }
+
+                        if (showGoogleUsernameDialog) {
+                            GoogleUsernameDialog(
+                                initialUsername = pendingGoogleSuggestedUsername,
+                                isSaving = isSavingGoogleUsername,
+                                error = googleUsernameError,
+                                onClearError = { googleUsernameError = "" },
+                                onValidateUsername = { username ->
+                                    viewModel.isUsernameAvailable(username)
+                                },
+                                onConfirm = { chosenUsername ->
+                                    isSavingGoogleUsername = true
+                                    googleUsernameError = ""
+                                    viewModel.createGoogleUserProfile(
+                                        uid = pendingGoogleUid,
+                                        fullName = pendingGoogleFullName,
+                                        candidate = chosenUsername
+                                    ) { success, err ->
+                                        isSavingGoogleUsername = false
+                                        if (success) {
+                                            showGoogleUsernameDialog = false
+                                            navController.navigate("main") {
+                                                popUpTo("auth") { inclusive = true }
+                                            }
+                                        } else {
+                                            googleUsernameError = err
+                                                ?: "Gagal menyimpan username. Silakan coba lagi."
+                                        }
+                                    }
+                                },
+                                onCancel = {
+                                    showGoogleUsernameDialog = false
+                                    googleUsernameError = ""
+                                    viewModel.abortGoogleSignIn()
+                                }
+                            )
+                        }
+
+                        val call = activeCall
+                        if (call != null) {
+                            CallOverlay(
+                                call = call,
+                                webView = peerWebView,
+                                onAccept = { viewModel.acceptIncomingCall() },
+                                onReject = { viewModel.rejectIncomingCall() },
+                                onEnd = { viewModel.endCall() }
+                            )
+                        }
+
+                        NavHost(
+                            navController = navController,
+                            startDestination = if (currentUser == null) "auth" else "main"
+                        ) {
+                            composable("auth") {
+                                AuthScreen(
+                                    onValidateUsername = { username ->
+                                        viewModel.isUsernameAvailable(username)
+                                    },
+                                    onLogin = { email, password, onResult ->
+                                        viewModel.loginUser(email, password) { success, error ->
+                                            if (success) {
+                                                navController.navigate("main") {
+                                                    popUpTo("auth") { inclusive = true }
+                                                }
+                                            }
+                                            onResult(success, error)
+                                        }
+                                    },
+                                    onResetPassword = { email, onResult ->
+                                        viewModel.sendPasswordReset(email, onResult)
+                                    },
+                                    onGoogleSignIn = { onResult ->
+                                        googleUsernameError = ""
+                                        launchGoogleSignIn { success, needsUsername, uid, fullName, error ->
+                                            if (success && !needsUsername) {
+                                                navController.navigate("main") {
+                                                    popUpTo("auth") { inclusive = true }
+                                                }
+                                            } else if (success && uid != null && fullName != null) {
+                                                pendingGoogleUid = uid
+                                                pendingGoogleFullName = fullName
+                                                pendingGoogleSuggestedUsername = error ?: ""
+                                                showGoogleUsernameDialog = true
+                                            }
+                                            onResult(success, error)
+                                        }
+                                    },
+                                    onRegisterSuccess = { fullName, username, email, password, onResult ->
+                                        viewModel.registerUser(fullName, username, email, password) { success, error ->
+                                            if (success) {
+                                                navController.navigate("main") {
+                                                    popUpTo("auth") { inclusive = true }
+                                                }
+                                            }
+                                            onResult(success, error)
+                                        }
+                                    }
+                                )
+                            }
+
+                            composable("main") {
+                                MainScreen(
+                                    currentUser = currentUser,
+                                    groupMessages = groupMessages,
+                                    chatGroups = chatGroups,
+                                    groupChatMessages = groupChatMessages,
+                                    peers = peers,
+                                    isOnlineConnected = isOnlineConnected,
+                                    isP2pReady = isP2pReady,
+                                    connectedPeerIds = connectedPeerIds,
+                                    onlineError = onlineError,
+                                    onDismissError = { viewModel.clearOnlineError() },
+                                    onSendGroupMessage = { text, replyId, replyName, replyContent ->
+                                        viewModel.sendGroupMessage(text, replyId, replyName, replyContent)
+                                    },
+                                    onSendGroupPing = {
+                                        viewModel.sendGlobalGroupPing()
+                                    },
+                                    onSendGroupAttachment = { type, content ->
+                                        viewModel.sendGlobalGroupMedia(type, content)
+                                    },
+                                    onSendGroupReaction = { msgId, emoji ->
+                                        viewModel.sendGlobalGroupReaction(msgId, emoji)
+                                    },
+                                    onCreateGroup = { name, members, onResult ->
+                                        viewModel.createGroup(name, members, onResult)
+                                    },
+                                    onInviteToGroup = { groupId, memberIds, onResult ->
+                                        viewModel.inviteToGroup(groupId, memberIds, onResult)
+                                    },
+                                    onOpenGroup = { groupId ->
+                                        navController.navigate("group_chat/$groupId")
+                                    },
+                                    onAddFriend = { friendId ->
+                                        viewModel.addFriend(friendId)
+                                    },
+                                    onOpenPrivateChat = { friend ->
+                                        viewModel.connectToPeer(friend.id)
+                                        navController.navigate("private_chat/${friend.id}")
+                                    },
+                                    onOpenSettings = {
+                                        navController.navigate("settings")
+                                    },
+                                    onUpdateStatus = { status ->
+                                        viewModel.updateStatusMessage(status)
+                                    },
+                                    onLogout = {
+                                        viewModel.logoutUser()
+                                        clearGoogleCredentialState()
+                                        navController.navigate("auth") {
+                                            popUpTo("main") { inclusive = true }
+                                        }
+                                    }
+                                )
+                            }
+
+                            composable(
+                                route = "group_chat/{groupId}",
+                                arguments = listOf(navArgument("groupId") { type = NavType.StringType })
+                            ) { backStackEntry ->
+                                val groupId = backStackEntry.arguments?.getString("groupId") ?: ""
+                                val group = chatGroups.find { it.id == groupId }
+                                val connectedCount = group?.memberIds?.count { connectedPeerIds.contains(it) } ?: 0
+
+                                GroupChatScreen(
+                                    currentUser = currentUser,
+                                    messages = groupChatMessages[groupId] ?: emptyList(),
+                                    isP2pReady = isP2pReady,
+                                    connectedPeerCount = connectedCount,
+                                    onlineUserCount = group?.memberIds?.count { memberId -> peers.any { it.id == memberId && it.isOnline } } ?: 0,
+                                    groupName = group?.name ?: "Grup",
+                                    senderPhotos = peers.associateBy({ it.id }, { it.photoBase64 }),
+                                    onBack = { navController.popBackStack() },
+                                    onSendMessage = { text, replyId, replyName, replyContent ->
+                                        viewModel.sendGroupChatMessage(groupId, text, replyId, replyName, replyContent)
+                                    },
+                                    onSendPing = {
+                                        viewModel.sendGroupChatPing(groupId)
+                                    },
+                                    onSendAttachment = { type, content ->
+                                        viewModel.sendGroupChatMedia(groupId, type, content)
+                                    },
+                                    onSendReaction = { msgId, emoji ->
+                                        viewModel.sendGroupChatReaction(groupId, msgId, emoji)
+                                    }
+                                )
+                            }
+
+                            composable("settings") {
+                                SettingsScreen(
+                                    currentUser = currentUser,
+                                    onBack = { navController.popBackStack() },
+                                    onUpdateFullName = { fullName ->
+                                        viewModel.updateFullName(fullName)
+                                    },
+                                    onUpdateStatus = { status ->
+                                        viewModel.updateStatusMessage(status)
+                                    },
+                                    onUpdateProfilePhoto = { base64 ->
+                                        viewModel.updateProfilePhoto(base64)
+                                    },
+                                    onExportBackup = {
+                                        viewModel.exportChatBackup()
+                                    },
+                                    onRestoreBackup = { json ->
+                                        viewModel.restoreChatBackup(json)
+                                    }
+                                )
+                            }
+
+                            composable(
+                                route = "private_chat/{friendId}",
+                                arguments = listOf(navArgument("friendId") { type = NavType.StringType })
+                            ) { backStackEntry ->
+                                val friendId = backStackEntry.arguments?.getString("friendId") ?: ""
+                                val friend = peers.find { it.id == friendId } ?: PeerUser(
+                                    id = friendId,
+                                    username = friendId,
+                                    fullName = friendId,
+                                    statusMessage = "...",
+                                    isOnline = false,
+                                    isFriend = true
+                                )
+                                val conversation = privateMessagesMap[friendId] ?: emptyList()
+                                val isTyping = typingStatusMap[friendId] == true
+                                val isDirectP2pConnected = connectedPeerIds.contains(friendId)
+
+                                LaunchedEffect(friendId) {
+                                    viewModel.connectToPeer(friendId)
+                                }
+
+                                DisposableEffect(friendId) {
+                                    onDispose {
+                                        viewModel.sendTypingStatus(friendId, false)
+                                    }
+                                }
+
+                                PrivateChatScreen(
+                                    currentUser = currentUser,
+                                    friend = friend,
+                                    messages = conversation,
+                                    isTyping = isTyping,
+                                    isDirectP2pConnected = isDirectP2pConnected,
+                                    onBack = { navController.popBackStack() },
+                                    onSendMessage = { text, replyId, replyName, replyContent ->
+                                        viewModel.sendPrivateMessage(friendId, text, replyId, replyName, replyContent)
+                                    },
+                                    onSendPing = {
+                                        viewModel.sendPing(friendId)
+                                    },
+                                    onSendReaction = { msgId, emoji ->
+                                        viewModel.sendPrivateReaction(friendId, msgId, emoji)
+                                    },
+                                    onTypingChanged = { typing ->
+                                        viewModel.sendTypingStatus(friendId, typing)
+                                    },
+                                    onMarkAsRead = {
+                                        viewModel.markMessagesAsRead(friendId)
+                                    },
+                                    onStartCall = { video ->
+                                        viewModel.startCall(friendId, video)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Defer WebView PeerJS init until after first Compose frame for faster startup
+        window.decorView.post {
+            initPeerWebView()
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun initPeerWebView() {
+        if (isFinishing || isDestroyed || peerWebView != null) return
+        peerWebView = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            webViewClient = WebViewClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                    val text = "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                    if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        Log.e("PeerJS", text)
+                    } else {
+                        Log.d("PeerJS", text)
+                    }
+                    return true
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    val wanted = request.resources.filter {
+                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                            it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                    }.toTypedArray()
+                    if (wanted.isEmpty()) {
+                        request.deny()
+                        return
+                    }
+                    val perms = mutableListOf<String>()
+                    if (wanted.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) perms.add(Manifest.permission.RECORD_AUDIO)
+                    if (wanted.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) perms.add(Manifest.permission.CAMERA)
+                    val missing = perms.filter { ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED }
+                    if (missing.isEmpty()) {
+                        request.grant(wanted)
+                    } else {
+                        pendingWebPermissionRequest = request
+                        callPermissionsLauncher.launch(missing.toTypedArray())
+                    }
+                }
+            }
+            addJavascriptInterface(PeerBridge(viewModel), "AndroidBridge")
+            loadUrl("file:///android_asset/peer_engine.html")
+        }
+        viewModel.attachWebView(peerWebView!!)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ChatNotifications.isAppInForeground = true
+        viewModel.setOnlineStatus(true)
+    }
+
+    override fun onStop() {
+        ChatNotifications.isAppInForeground = false
+        viewModel.setOnlineStatus(false)
+        super.onStop()
+    }
+
+    private fun ensureNotificationPermissionAndStartService() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        RandooomKeepAliveService.start(this)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        peerWebView?.destroy()
+        peerWebView = null
+    }
+
+    private fun launchGoogleSignIn(onResult: (Boolean, Boolean, String?, String?, String?) -> Unit) {
+        val webClientId = getString(R.string.default_web_client_id)
+        val credentialManager = CredentialManager.create(this)
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(webClientId)
+            .setAutoSelectEnabled(false)
+            .build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+
+        lifecycleScope.launch {
+            try {
+                val result = credentialManager.getCredential(
+                    context = this@MainActivity,
+                    request = request
+                )
+                val credential = result.credential
+                if (credential is CustomCredential &&
+                    credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                ) {
+                    val googleCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                    viewModel.signInWithGoogleIdToken(googleCredential.idToken, onResult)
+                } else {
+                    onResult(false, false, null, null, "Kredensial Google tidak valid.")
+                }
+            } catch (_: GetCredentialCancellationException) {
+                onResult(false, false, null, null, null)
+            } catch (_: NoCredentialException) {
+                onResult(
+                    false,
+                    false,
+                    null,
+                    null,
+                    "Tidak ada akun Google tersedia di perangkat ini. Tambahkan akun Google di Pengaturan atau gunakan Email/Password."
+                )
+            } catch (e: GetCredentialException) {
+                Log.e("GoogleSignIn", "Credential error: ${e.message}", e)
+                onResult(false, false, null, null, "Gagal login Google: ${e.message ?: e.type}")
+            } catch (e: Exception) {
+                Log.e("GoogleSignIn", "Unexpected error: ${e.message}", e)
+                onResult(false, false, null, null, "Gagal login Google: ${e.message ?: "kesalahan tidak diketahui"}")
+            }
+        }
+    }
+
+    private fun clearGoogleCredentialState() {
+        val credentialManager = CredentialManager.create(this)
+        lifecycleScope.launch {
+            try {
+                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            } catch (e: Exception) {
+                Log.w("GoogleSignIn", "Failed to clear credential state: ${e.message}")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallOverlay(
+    call: CallUiState,
+    webView: WebView?,
+    onAccept: () -> Unit,
+    onReject: () -> Unit,
+    onEnd: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = { /* keep call active */ },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (webView != null) {
+                AndroidView(
+                    factory = { _ ->
+                        (webView.parent as? ViewGroup)?.removeView(webView)
+                        webView
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Call engine tidak siap", color = Color.White)
+                }
+            }
+
+            // Top info / controls overlay
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                val title = if (call.isVideo) "Video Call" else "Telepon"
+                val status = when (call.status) {
+                    "incoming" -> "Panggilan masuk..."
+                    "outgoing" -> "Memanggil..."
+                    "connecting" -> "Menghubungkan..."
+                    "connected" -> "Terhubung"
+                    else -> call.status
+                }
+                Text(text = title, color = Color.White)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = call.peerName.ifBlank { call.peerId }, color = Color.White)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = status, color = Color(0xFFB0BEC5))
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 36.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                if (call.status == "incoming") {
+                    Button(
+                        onClick = onAccept,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF43A047))
+                    ) {
+                        Text("Terima")
+                    }
+                    Button(
+                        onClick = onReject,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                    ) {
+                        Text("Tolak")
+                    }
+                } else {
+                    Button(
+                        onClick = onEnd,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                    ) {
+                        Text("Akhiri")
+                    }
+                }
+            }
+        }
+    }
+}
