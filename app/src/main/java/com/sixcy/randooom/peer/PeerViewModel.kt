@@ -76,6 +76,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
     private val _onlineError = MutableStateFlow<String?>(null)
     val onlineError: StateFlow<String?> = _onlineError.asStateFlow()
 
+    private val _callError = MutableStateFlow<String?>(null)
+    val callError: StateFlow<String?> = _callError.asStateFlow()
+
     private val _activeCall = MutableStateFlow<CallUiState?>(null)
     val activeCall: StateFlow<CallUiState?> = _activeCall.asStateFlow()
 
@@ -109,6 +112,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
 
     fun clearOnlineError() {
         _onlineError.value = null
+    }
+
+    fun clearCallError() {
+        _callError.value = null
     }
 
     fun attachWebView(view: WebView) {
@@ -1620,7 +1627,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         val cleanTarget = targetPeerId.trim().lowercase()
         if (cleanTarget.isEmpty()) return
         if (webView == null || !_isEngineReady.value) {
-            _onlineError.value = "Engine P2P belum siap. Mohon tunggu sebentar."
+            _callError.value = "Engine P2P belum siap atau belum terhubung. Mohon tunggu beberapa saat dan coba lagi."
             return
         }
         if (_activeCall.value != null) return
@@ -2022,7 +2029,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         if (errorType == "call-error") {
             com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
             _activeCall.value = null
-            _onlineError.value = "Panggilan gagal: $message"
+            _callError.value = message.ifBlank { "Panggilan gagal terhubung." }
             return
         }
         if (errorType != "peer-unavailable") {

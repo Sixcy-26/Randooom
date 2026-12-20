@@ -28,8 +28,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,6 +49,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -176,7 +183,15 @@ class MainActivity : AppCompatActivity() {
                         val isP2pReady by viewModel.isP2pReady.collectAsState()
                         val connectedPeerIds by viewModel.connectedPeerIds.collectAsState()
                         val onlineError by viewModel.onlineError.collectAsState()
+                        val callError by viewModel.callError.collectAsState()
                         val activeCall by viewModel.activeCall.collectAsState()
+
+                        if (callError != null) {
+                            CallErrorDialog(
+                                message = callError!!,
+                                onDismiss = { viewModel.clearCallError() }
+                            )
+                        }
 
                         var showGoogleUsernameDialog by remember { mutableStateOf(false) }
                         var pendingGoogleUid by remember { mutableStateOf("") }
@@ -708,6 +723,43 @@ private fun BiometricLockScreen(onUnlock: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun CallErrorDialog(
+    message: String,
+    onDismiss: () -> Unit
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF13183B),
+        titleContentColor = AuroraColors.Ink,
+        textContentColor = AuroraColors.Ink,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = AuroraColors.Coral
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Panggilan Gagal", fontWeight = FontWeight.Bold, color = AuroraColors.Ink)
+            }
+        },
+        text = {
+            Text(message, color = AuroraColors.Muted, fontSize = 14.sp)
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Violet),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("OK", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 @Composable
