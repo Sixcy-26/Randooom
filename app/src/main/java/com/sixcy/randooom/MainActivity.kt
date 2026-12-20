@@ -523,7 +523,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         ChatNotifications.isAppInForeground = false
-        viewModel.setOnlineStatus(false)
+        // Jangan set offline saat keluar aplikasi (onStop), user tetap online di background / keep-alive service.
         super.onStop()
     }
 
