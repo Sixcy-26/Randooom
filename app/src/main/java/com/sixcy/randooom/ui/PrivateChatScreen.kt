@@ -393,7 +393,18 @@ fun PrivateChatScreen(
                                                     .clip(RoundedCornerShape(10.dp)),
                                                 contentScale = ContentScale.Crop
                                             )
-                                        } else if (msg.type == "video") {
+                                        } else {
+                                            Text("🖼️ Gambar", fontSize = 13.sp)
+                                        }
+                                        Text(
+                                            text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.align(Alignment.End).padding(top = 4.dp)
+                                        )
+                                    }
+                                }
+                            } else if (msg.type == "video") {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -415,18 +426,7 @@ fun PrivateChatScreen(
                                         )
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
-                                        Text("Video (ketuk untuk buka)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                        Text(
-                                            text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.align(Alignment.End).padding(top = 4.dp)
-                                        )
-                                    }
-                                }
-                            } else {
-                                            Text("🖼️ Gambar", fontSize = 13.sp)
-                                        }
+                                        Text("📹 Video (ketuk untuk buka)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                         Text(
                                             text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
                                             fontSize = 10.sp,
