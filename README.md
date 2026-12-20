@@ -36,6 +36,12 @@
 - **Auto Cek Update + Notifikasi:** Aplikasi mengecek update dari GitHub Releases (saat dibuka/kembali ke foreground dan berkala saat service aktif), lalu menampilkan notifikasi jika ada versi baru.
 - **Cek Update Manual:** Tombol cek update di halaman Pengaturan.
 
+## Pembaruan v2.0.6a
+
+- **Status Online di Background**: Pengguna tetap berstatus *online* saat keluar dari aplikasi (beralih ke background/home screen) dan hanya offline saat benar-benar melakukan *logout*.
+- **Perbaikan Getar Sistem**: Menambahkan izin `VIBRATE` ke `AndroidManifest.xml` sehingga efek getar notifikasi dan getar ritmik "CUY!!" berfungsi dengan sempurna.
+- **Pop-up Error Panggilan (`CallErrorDialog`)**: Menambahkan dialog pop-up peringatan interaktif yang jelas saat panggilan suara atau video call gagal dilakukan.
+
 ## Pembaruan v2.0.6
 
 - **Keandalan Panggilan (Call Reliability):** Timeout 30 detik untuk panggilan keluar, validasi panggilan masuk agar tidak stuck, dan fallback otomatis ke panggilan suara jika izin kamera ditolak.
