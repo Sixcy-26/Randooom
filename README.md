@@ -25,15 +25,24 @@
 - **Private Chat (P2P):** Chat privat antar pengguna dengan koneksi P2P (PeerJS via WebView engine).
 - **Hybrid P2P + Firebase (Chat Lebih Lancar):** Pesan dikirim via P2P untuk respons cepat, dengan fallback/sync Firebase (global, grup, privat) saat koneksi P2P belum siap/terputus.
 - **Enkripsi End-to-End (E2E) Pesan:** Konten pesan (termasuk isi balasan) dienkripsi pada payload pesan sebelum dikirim/diproses, lalu didekripsi di sisi penerima.
-- **Panggilan (Call):** Dukungan panggilan suara/video melalui engine P2P (permission camera/microphone).
+- **Panggilan (Call):** Dukungan panggilan suara/video melalui engine P2P dengan timeout panggilan keluar, validasi panggilan masuk, dan fallback otomatis ke audio-only jika izin kamera ditolak.
 - **Autentikasi:** Login/register email & password (Firebase Auth) dan Google Sign-In (Credential Manager + Google ID).
 - **Profil Pengguna:** Ubah nama, status, dan foto profil (crop/kompres).
 - **Keamanan Biometrik (App Lock):** Opsi kunci aplikasi dengan biometrik/pin perangkat. Saat aktif, sebelum autentikasi berhasil aplikasi hanya menampilkan layar logo (menu utama tidak bisa diakses).
-- **Notifikasi Chat:** Notifikasi pesan privat/grup/global dengan pengaturan mute dan nada notifikasi per kategori.
+- **Notifikasi & Getar:** Pengaturan getar independen, nada dering khusus, dan opsi silent/mute untuk setiap tipe notifikasi (Chat Pribadi, Chat Grup, Pesan Randooom, Panggilan Masuk).
+- **Getar Ritmik "CUY!!" (BBM Style):** Getaran khusus yang berritme saat menerima pesan *Ping* ("CUY!!").
 - **Foreground Service Keep-Alive:** Service foreground untuk menjaga notifikasi/chat tetap aktif.
 - **Backup & Restore Chat:** Simpan dan pulihkan riwayat chat ke/dari file JSON.
 - **Auto Cek Update + Notifikasi:** Aplikasi mengecek update dari GitHub Releases (saat dibuka/kembali ke foreground dan berkala saat service aktif), lalu menampilkan notifikasi jika ada versi baru.
 - **Cek Update Manual:** Tombol cek update di halaman Pengaturan.
+
+## Pembaruan v2.0.6
+
+- **Keandalan Panggilan (Call Reliability):** Timeout 30 detik untuk panggilan keluar, validasi panggilan masuk agar tidak stuck, dan fallback otomatis ke panggilan suara jika izin kamera ditolak.
+- **Suara Notifikasi Foreground:** Suara notifikasi pesan tetap berbunyi saat aplikasi sedang dibuka di *foreground*.
+- **Pengaturan Getar & Silent Komprehensif:** Toggle aktif/nonaktif getar, pemilihan nada dering, dan opsi silent untuk semua kategori notifikasi (Pribadi, Grup, Randooom, Panggilan Masuk).
+- **Getar Ritmik "CUY!!"**: Efek getaran khusus yang berritme (BBM Ping style) saat menerima pesan *Ping* ("CUY!!").
+- **Perbaikan UI Pop-up Media**: Latar belakang dialog kirim foto/video diubah menjadi solid non-transparan dengan kontras teks dan tombol yang tajam dan mudah dibaca.
 
 ## Pembaruan v2.0.5
 
@@ -87,6 +96,7 @@ Aplikasi menggunakan izin berikut (sesuai fitur):
 - `POST_NOTIFICATIONS` (notifikasi chat/update, Android 13+)
 - `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` (service keep-alive)
 - `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` (fitur call/media)
+- `VIBRATE` (efek getar notifikasi dan ping "CUY!!")
 
 ## Catatan Privasi & Keamanan
 
