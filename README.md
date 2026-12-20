@@ -23,6 +23,7 @@
 - **Global Chat (Randooom):** Obrolan global untuk semua pengguna.
 - **Group Chat:** Buat grup, undang anggota, dan kirim pesan/reaction/media/ping di grup.
 - **Private Chat (P2P):** Chat privat antar pengguna dengan koneksi P2P (PeerJS via WebView engine).
+- **Hybrid P2P + Firebase (Chat Lebih Lancar):** Pesan dikirim via P2P untuk respons cepat, dengan fallback/sync Firebase (global, grup, privat) saat koneksi P2P belum siap/terputus.
 - **Enkripsi End-to-End (E2E) Pesan:** Konten pesan (termasuk isi balasan) dienkripsi pada payload pesan sebelum dikirim/diproses, lalu didekripsi di sisi penerima.
 - **Panggilan (Call):** Dukungan panggilan suara/video melalui engine P2P (permission camera/microphone).
 - **Autentikasi:** Login/register email & password (Firebase Auth) dan Google Sign-In (Credential Manager + Google ID).
@@ -33,6 +34,13 @@
 - **Backup & Restore Chat:** Simpan dan pulihkan riwayat chat ke/dari file JSON.
 - **Auto Cek Update + Notifikasi:** Aplikasi mengecek update dari GitHub Releases (saat dibuka/kembali ke foreground dan berkala saat service aktif), lalu menampilkan notifikasi jika ada versi baru.
 - **Cek Update Manual:** Tombol cek update di halaman Pengaturan.
+
+## Pembaruan v2.0.4
+
+- Koneksi P2P lebih stabil (optimasi WebRTC/PeerJS, heartbeat, dan auto-reconnect).
+- Chat lebih lancar dengan mode hybrid P2P + Firebase fallback/sync.
+- PeerJS dimuat dari asset lokal aplikasi untuk startup engine yang lebih andal.
+- Perbaikan overlay teks nama/status pada panggilan suara/video yang menumpuk.
 
 ## Tech Stack
 
