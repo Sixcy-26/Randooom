@@ -272,18 +272,21 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     onGoogleSignIn = { onResult ->
                                         googleUsernameError = ""
-                                        launchGoogleSignIn { success, needsUsername, uid, fullName, error ->
+                                        launchGoogleSignIn { success, needsUsername, uid, fullName, suggestionOrError ->
                                             if (success && !needsUsername) {
                                                 navController.navigate("main") {
                                                     popUpTo("auth") { inclusive = true }
                                                 }
+                                                onResult(true, null)
                                             } else if (success && uid != null && fullName != null) {
                                                 pendingGoogleUid = uid
                                                 pendingGoogleFullName = fullName
-                                                pendingGoogleSuggestedUsername = error ?: ""
+                                                pendingGoogleSuggestedUsername = suggestionOrError ?: ""
                                                 showGoogleUsernameDialog = true
+                                                onResult(true, null)
+                                            } else {
+                                                onResult(false, suggestionOrError ?: "Gagal login Google.")
                                             }
-                                            onResult(success, error)
                                         }
                                     },
                                     onRegisterSuccess = { fullName, username, email, password, onResult ->
