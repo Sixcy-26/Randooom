@@ -51,6 +51,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
     private var usersListener: ListenerRegistration? = null
     private var currentUserListener: ListenerRegistration? = null
     private var groupsListener: ListenerRegistration? = null
+    private var globalChatListener: ListenerRegistration? = null
+    private var privateInboxListener: ListenerRegistration? = null
+    private val groupMessageListeners = mutableMapOf<String, ListenerRegistration>()
 
     private var cachedRemoteUsers: List<PeerUser> = emptyList()
     private var cachedFriendIds: Set<String> = emptySet()
@@ -563,6 +566,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
 
         // 3. Semua grup yang diikuti pengguna (query array-contains, real-time)
         startGroupsListener(cleanUsername)
+
+        // 4. Hybrid chat fallback/sync via Firebase (agar chat tetap lancar saat P2P belum connect)
+        startGlobalChatListener()
+        startPrivateInboxListener(cleanUsername)
+        syncGroupMessageListeners()
     }
 
     private fun stopDirectoryListeners() {
@@ -572,6 +580,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         usersListener = null
         groupsListener?.remove()
         groupsListener = null
+        globalChatListener?.remove()
+        globalChatListener = null
+        privateInboxListener?.remove()
+        privateInboxListener = null
+        groupMessageListeners.values.forEach { it.remove() }
+        groupMessageListeners.clear()
     }
 
     /** Dengarkan grup yang memberIds-nya memuat username kita, tanpa mengubah dokumen user lain. */
@@ -591,7 +605,112 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                 groups.forEach { group ->
                     group.memberIds.filter { it != _currentUser.value?.id }.forEach { connectToPeer(it) }
                 }
+                syncGroupMessageListeners()
             }
+    }
+
+    private fun startGlobalChatListener() {
+        globalChatListener?.remove()
+        globalChatListener = db.collection("global_chat_messages")
+            .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING)
+            .limit(120)
+            .addSnapshotListener { snapshots, error ->
+                if (error != null) {
+                    Log.w("PeerViewModel", "Global chat listener error: ${error.message}")
+                    return@addSnapshotListener
+                }
+                snapshots?.documentChanges?.forEach { change ->
+                    if (change.type == com.google.firebase.firestore.DocumentChange.Type.ADDED ||
+                        change.type == com.google.firebase.firestore.DocumentChange.Type.MODIFIED
+                    ) {
+                        val msg = PeerMessage.fromMap(change.document.data) ?: return@forEach
+                        processIncomingMessage(msg, fromFirebase = true)
+                    }
+                }
+            }
+    }
+
+    private fun startPrivateInboxListener(username: String) {
+        privateInboxListener?.remove()
+        privateInboxListener = db.collection("users").document(username.trim().lowercase())
+            .collection("private_inbox")
+            .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING)
+            .limit(200)
+            .addSnapshotListener { snapshots, error ->
+                if (error != null) {
+                    Log.w("PeerViewModel", "Private inbox listener error: ${error.message}")
+                    return@addSnapshotListener
+                }
+                snapshots?.documentChanges?.forEach { change ->
+                    if (change.type == com.google.firebase.firestore.DocumentChange.Type.ADDED ||
+                        change.type == com.google.firebase.firestore.DocumentChange.Type.MODIFIED
+                    ) {
+                        val msg = PeerMessage.fromMap(change.document.data) ?: return@forEach
+                        processIncomingMessage(msg, fromFirebase = true)
+                    }
+                }
+            }
+    }
+
+    private fun syncGroupMessageListeners() {
+        val activeIds = _chatGroups.value.map { it.id }.toSet()
+        val toRemove = groupMessageListeners.keys - activeIds
+        toRemove.forEach { id ->
+            groupMessageListeners.remove(id)?.remove()
+        }
+
+        activeIds.forEach { groupId ->
+            if (groupMessageListeners.containsKey(groupId)) return@forEach
+            val reg = db.collection("groups").document(groupId)
+                .collection("messages")
+                .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(120)
+                .addSnapshotListener { snapshots, error ->
+                    if (error != null) {
+                        Log.w("PeerViewModel", "Group chat listener error ($groupId): ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    snapshots?.documentChanges?.forEach { change ->
+                        if (change.type == com.google.firebase.firestore.DocumentChange.Type.ADDED ||
+                            change.type == com.google.firebase.firestore.DocumentChange.Type.MODIFIED
+                        ) {
+                            val msg = PeerMessage.fromMap(change.document.data) ?: return@forEach
+                            processIncomingMessage(msg, fromFirebase = true)
+                        }
+                    }
+                }
+            groupMessageListeners[groupId] = reg
+        }
+    }
+
+    private fun publishMessageToFirebase(msg: PeerMessage) {
+        val data = msg.toMap()
+        try {
+            when (msg.type) {
+                "group", "image", "video", "ping", "reaction" -> {
+                    val gid = msg.groupId
+                    if (msg.targetId.isNullOrEmpty() && (gid.isNullOrEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID)) {
+                        db.collection("global_chat_messages").document(msg.id).set(data)
+                    } else if (!gid.isNullOrEmpty()) {
+                        db.collection("groups").document(gid).collection("messages").document(msg.id).set(data)
+                    } else if (!msg.targetId.isNullOrEmpty()) {
+                        // private image/video/ping/reaction fallback via recipient inbox
+                        db.collection("users").document(msg.targetId).collection("private_inbox").document(msg.id).set(data)
+                    }
+                }
+                "private" -> {
+                    val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                    if (target.isNotEmpty()) {
+                        db.collection("users").document(target).collection("private_inbox").document(msg.id).set(data)
+                    }
+                }
+                "receipt", "typing" -> {
+                    // Ephemeral signaling; P2P only for lower noise/cost.
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "Failed to publish chat to Firebase: ${e.message}")
+        }
     }
 
     fun isUsernameAvailable(username: String): Boolean {
@@ -1114,7 +1233,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         }
         saveChatHistory()
 
+        // Hybrid: kirim via P2P (cepat) + Firebase (fallback/sync)
         executeJs("sendGroupMessage(${jsArg(msg.toJson())})")
+        publishMessageToFirebase(msg)
         if (_connectedPeerIds.value.isEmpty()) {
             connectToOnlinePeers()
         }
@@ -1281,7 +1402,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         saveGroupChatHistory()
 
         val membersJson = JSONArray().apply { group.memberIds.forEach { put(it) } }.toString()
+        // Hybrid: kirim via P2P (cepat) + Firebase (fallback/sync)
         executeJs("sendGroupToMembers(${jsArg(membersJson)}, ${jsArg(msg.toJson())})")
+        publishMessageToFirebase(msg)
 
         val connected = _connectedPeerIds.value
         group.memberIds.filterNot { connected.contains(it) }.forEach { connectToPeer(it) }
@@ -1320,7 +1443,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         }
         saveChatHistory()
 
+        // Hybrid: kirim via P2P (cepat) + Firebase inbox (fallback/sync)
         executeJs("sendPrivateMessage(${jsArg(cleanTarget)}, ${jsArg(msg.toJson())})")
+        publishMessageToFirebase(msg)
     }
 
     fun sendPrivateReaction(targetPeerId: String, targetMessageId: String, emoji: String) {
@@ -1340,7 +1465,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
             replyToId = cleanMsgId
         )
         applyPrivateReaction(cleanTarget, cleanMsgId, user.id, cleanEmoji)
+        // Hybrid: kirim via P2P + Firebase inbox
         executeJs("sendPrivateMessage(${jsArg(cleanTarget)}, ${jsArg(msg.toJson())})")
+        publishMessageToFirebase(msg)
     }
 
     private fun applyPrivateReaction(friendId: String, messageId: String, userId: String, emoji: String) {
@@ -1376,7 +1503,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         if (msgId.isEmpty() || cleanEmoji.isEmpty()) return
         val msg = PeerMessage(type = "reaction", senderId = user.id, senderName = user.fullName, content = cleanEmoji, replyToId = msgId)
         applyGroupReaction(PeerMessage.GLOBAL_GROUP_ID, msgId, user.id, cleanEmoji)
+        // Hybrid: P2P + Firebase
         executeJs("sendGroupMessage(${jsArg(msg.toJson())})")
+        publishMessageToFirebase(msg)
     }
 
     fun sendGroupChatReaction(groupId: String, targetMessageId: String, emoji: String) {
@@ -1389,7 +1518,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         val msg = PeerMessage(type = "reaction", groupId = cleanGroupId, senderId = user.id, senderName = user.fullName, content = cleanEmoji, replyToId = msgId)
         applyGroupReaction(cleanGroupId, msgId, user.id, cleanEmoji)
         val membersJson = JSONArray().apply { group.memberIds.forEach { put(it) } }.toString()
+        // Hybrid: P2P + Firebase
         executeJs("sendGroupToMembers(${jsArg(membersJson)}, ${jsArg(msg.toJson())})")
+        publishMessageToFirebase(msg)
     }
 
     fun sendPing(targetPeerId: String) {
@@ -1413,7 +1544,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         }
         saveChatHistory()
 
+        // Hybrid: P2P + Firebase
         executeJs("sendPrivateMessage(${jsArg(cleanTarget)}, ${jsArg(msg.toJson())})")
+        publishMessageToFirebase(msg)
     }
 
     fun startCall(targetPeerId: String, video: Boolean) {
@@ -1620,6 +1753,17 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
             if (isConnected) current + cleanId else current - cleanId
         }
         mergePeersAndFriends()
+
+        if (!isConnected && cleanId.isNotEmpty() && cleanId != _currentUser.value?.id) {
+            val shouldRetry = _peers.value.any { it.id == cleanId && (it.isOnline || it.isFriend) }
+            if (shouldRetry) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (_isP2pReady.value && !_connectedPeerIds.value.contains(cleanId)) {
+                        connectToPeer(cleanId)
+                    }
+                }, 2000)
+            }
+        }
     }
 
     private fun notifyIncoming(msg: PeerMessage, isGroup: Boolean, groupName: String? = null, notifType: String? = null) {
@@ -1645,35 +1789,39 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
 
     override fun onMessageReceived(jsonStr: String) {
         val msg = PeerMessage.parseJson(jsonStr) ?: return
-        val myId = _currentUser.value?.id ?: ""
+        processIncomingMessage(msg, fromFirebase = false)
+    }
+
+    private fun processIncomingMessage(msg: PeerMessage, fromFirebase: Boolean) {
+        val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+        val senderId = msg.senderId.trim().lowercase()
+        val isFromSelf = senderId.isNotEmpty() && senderId == myId
 
         when (msg.type) {
             "reaction" -> {
+                if (isFromSelf) return
                 val targetMsgId = msg.replyToId ?: return
-                if (!msg.groupId.isNullOrEmpty() || msg.targetId.isNullOrEmpty()) {
-                    // group reaction (global has no groupId but no targetId either)
-                    if (msg.targetId.isNullOrEmpty()) {
-                        applyGroupReaction(msg.groupId, targetMsgId, msg.senderId, msg.content)
-                    } else {
-                        // private reaction
-                        val friendId = msg.senderId.trim().lowercase()
-                        applyPrivateReaction(friendId, targetMsgId, msg.senderId, msg.content)
-                    }
+                val isGroupReaction = msg.targetId.isNullOrEmpty()
+                if (isGroupReaction) {
+                    applyGroupReaction(msg.groupId, targetMsgId, msg.senderId, msg.content)
                 } else {
-                    val friendId = msg.senderId.trim().lowercase()
+                    val friendId = senderId
+                    if (friendId.isEmpty()) return
                     applyPrivateReaction(friendId, targetMsgId, msg.senderId, msg.content)
                 }
             }
             "group", "image", "video", "ping" -> {
+                if (isFromSelf) return
                 val gid = msg.groupId
-                val isGroupMsg = msg.type == "group" || !gid.isNullOrEmpty() || (msg.targetId.isNullOrEmpty() && msg.type != "private")
-                if (isGroupMsg && msg.targetId.isNullOrEmpty()) {
+                val isGroupMsg = msg.targetId.isNullOrEmpty() && (msg.type == "group" || msg.type == "image" || msg.type == "video" || msg.type == "ping")
+                if (isGroupMsg) {
                     if (gid.isNullOrEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID) {
                         val isNew = _groupMessages.value.none { it.id == msg.id }
                         _groupMessages.update { current ->
                             if (current.any { it.id == msg.id }) current else current + msg
                         }
                         if (isNew) notifyIncoming(msg, isGroup = true, groupName = "Randooom", notifType = "global")
+                        if (isNew) saveChatHistory()
                     } else {
                         val isNew = (_groupChatMessages.value[gid] ?: emptyList()).none { it.id == msg.id }
                         _groupChatMessages.update { current ->
@@ -1683,53 +1831,62 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                         if (isNew) {
                             val gName = _chatGroups.value.firstOrNull { it.id == gid }?.name ?: "Grup"
                             notifyIncoming(msg, isGroup = true, groupName = gName)
+                            saveGroupChatHistory()
                         }
                     }
-                    saveChatHistory()
-                    saveGroupChatHistory()
                 } else {
                     // private image/video/ping
-                    val friendId = msg.senderId.trim().lowercase()
-                    val receipt = PeerMessage(type = "receipt", senderId = myId, senderName = "", targetId = friendId, content = msg.id, msgStatus = "delivered")
-                    executeJs("sendPrivateMessage(${jsArg(friendId)}, ${jsArg(receipt.toJson())})")
+                    val friendId = senderId
+                    if (friendId.isEmpty()) return
                     val incoming = if (msg.type == "ping") msg.copy(msgStatus = "delivered") else msg
                     val isNew = (_privateMessages.value[friendId] ?: emptyList()).none { it.id == incoming.id }
                     _privateMessages.update { map ->
                         val list = map[friendId] ?: emptyList()
                         if (list.any { it.id == incoming.id }) map else map + (friendId to (list + incoming))
                     }
-                    if (isNew) notifyIncoming(incoming, isGroup = false)
-                    saveChatHistory()
+                    if (isNew) {
+                        notifyIncoming(incoming, isGroup = false)
+                        saveChatHistory()
+                        // Receipt dikirim via P2P saat terima pesan (best effort)
+                        val receipt = PeerMessage(type = "receipt", senderId = myId, senderName = "", targetId = friendId, content = msg.id, msgStatus = "delivered")
+                        executeJs("sendPrivateMessage(${jsArg(friendId)}, ${jsArg(receipt.toJson())})")
+                    }
                 }
             }
             "private" -> {
-                val friendId = msg.senderId.trim().lowercase()
-                val receipt = PeerMessage(
-                    type = "receipt",
-                    senderId = myId,
-                    senderName = "",
-                    targetId = friendId,
-                    content = msg.id,
-                    msgStatus = "delivered"
-                )
-                executeJs("sendPrivateMessage(${jsArg(friendId)}, ${jsArg(receipt.toJson())})")
-
+                if (isFromSelf) return
+                val friendId = senderId
+                if (friendId.isEmpty()) return
                 val isNew = (_privateMessages.value[friendId] ?: emptyList()).none { it.id == msg.id }
                 _privateMessages.update { map ->
                     val list = map[friendId] ?: emptyList()
                     if (list.any { it.id == msg.id }) map else map + (friendId to (list + msg))
                 }
-                if (isNew) notifyIncoming(msg, isGroup = false)
-                saveChatHistory()
+                if (isNew) {
+                    notifyIncoming(msg, isGroup = false)
+                    saveChatHistory()
+                    val receipt = PeerMessage(
+                        type = "receipt",
+                        senderId = myId,
+                        senderName = "",
+                        targetId = friendId,
+                        content = msg.id,
+                        msgStatus = "delivered"
+                    )
+                    executeJs("sendPrivateMessage(${jsArg(friendId)}, ${jsArg(receipt.toJson())})")
+                }
             }
             "typing" -> {
-                val friendId = msg.senderId.trim().lowercase()
+                if (isFromSelf) return
+                val friendId = senderId
+                if (friendId.isEmpty()) return
                 _typingStatus.update { map ->
                     map + (friendId to msg.isTyping)
                 }
             }
             "receipt" -> {
-                val friendId = msg.senderId.trim().lowercase()
+                val friendId = senderId
+                if (friendId.isEmpty()) return
                 val newStatus = msg.msgStatus
                 val targetMsgId = msg.content
 
@@ -1752,7 +1909,6 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
             }
         }
     }
-
     override fun onError(errorType: String, message: String) {
         if (errorType == "disconnected" || errorType == "network") {
             _isP2pReady.value = false
@@ -1802,6 +1958,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         webView = null
     }
 }
+
+
 
 
 

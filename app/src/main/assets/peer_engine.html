@@ -4,14 +4,15 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PeerJS Engine</title>
-    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <script src="./peerjs.min.js"></script>
     <style>
         body { background:#121212; color:#fff; font-family:sans-serif; margin:0; padding:0; }
         #status { text-align:center; padding-top:20px; }
         #call-ui { display:none; position:fixed; inset:0; background:#0b1020; color:#fff; z-index:999; }
         #remoteVideo { width:100%; height:100%; object-fit:cover; background:#000; }
         #localVideo { position:absolute; right:12px; top:12px; width:110px; height:160px; object-fit:cover; background:#222; border-radius:12px; border:2px solid rgba(255,255,255,0.3); }
-        #call-top { position:absolute; top:20px; left:0; right:0; text-align:center; z-index:2; }
+        /* Hidden because native Compose CallOverlay renders call title/name/status */
+        #call-top { display:none; position:absolute; top:20px; left:0; right:0; text-align:center; z-index:2; }
         #call-name { font-size:22px; font-weight:700; }
         #call-state { font-size:13px; opacity:0.85; margin-top:6px; }
         #call-actions { display:none; }
@@ -31,6 +32,9 @@
         const pendingMessages = {}; // peerId -> string[]
         const knownPeers = {}; // peerId -> displayName
         const seenMessageIds = {}; // msgId -> true
+        const reconnectTimers = {}; // peerId -> timeoutId
+        const heartbeatTimers = {}; // peerId -> intervalId
+        const lastSeenAt = {}; // peerId -> timestamp ms
 
         let currentCall = null;
         let localStream = null;
@@ -38,11 +42,110 @@
         let currentCallPeer = "";
         let currentCallVideo = true;
 
+        const HEARTBEAT_MS = 8000;
+        const HEARTBEAT_TIMEOUT_MS = 25000;
+
+        const PEER_CONFIG = {
+            debug: 1,
+            pingInterval: 3000,
+            config: {
+                iceServers: [
+                    { urls: "stun:stun.l.google.com:19302" },
+                    { urls: "stun:stun1.l.google.com:19302" },
+                    { urls: "stun:stun2.l.google.com:19302" },
+                    { urls: "stun:openrelay.metered.ca:80" },
+                    {
+                        urls: [
+                            "turn:openrelay.metered.ca:80",
+                            "turn:openrelay.metered.ca:80?transport=tcp",
+                            "turn:openrelay.metered.ca:443",
+                            "turns:openrelay.metered.ca:443?transport=tcp"
+                        ],
+                        username: "openrelayproject",
+                        credential: "openrelayproject"
+                    }
+                ],
+                iceCandidatePoolSize: 2
+            }
+        };
+
+        const DATA_CONN_OPTIONS = {
+            reliable: true
+        };
+
         function markSeen(id) {
             if (!id) return false;
             if (seenMessageIds[id]) return true;
             seenMessageIds[id] = true;
             return false;
+        }
+
+        function clearReconnectTimer(peerId) {
+            if (reconnectTimers[peerId]) {
+                clearTimeout(reconnectTimers[peerId]);
+                delete reconnectTimers[peerId];
+            }
+        }
+
+        function stopHeartbeat(peerId) {
+            if (heartbeatTimers[peerId]) {
+                clearInterval(heartbeatTimers[peerId]);
+                delete heartbeatTimers[peerId];
+            }
+        }
+
+        function startHeartbeat(peerId) {
+            stopHeartbeat(peerId);
+            lastSeenAt[peerId] = Date.now();
+            heartbeatTimers[peerId] = setInterval(function() {
+                const conn = activeConnections[peerId];
+                if (!conn || !conn.open) {
+                    stopHeartbeat(peerId);
+                    return;
+                }
+                try {
+                    conn.send(JSON.stringify({
+                        type: "__ping__",
+                        ts: Date.now(),
+                        from: myPeerId
+                    }));
+                } catch (e) {
+                    console.error("Heartbeat send error to " + peerId, e);
+                }
+
+                const last = lastSeenAt[peerId] || 0;
+                if (Date.now() - last > HEARTBEAT_TIMEOUT_MS) {
+                    console.warn("Peer heartbeat timeout:", peerId);
+                    try { conn.close(); } catch (e) {}
+                    delete activeConnections[peerId];
+                    stopHeartbeat(peerId);
+                    if (window.AndroidBridge) {
+                        window.AndroidBridge.onConnectionStatusChanged(peerId, false);
+                    }
+                    if (pendingMessages[peerId] && pendingMessages[peerId].length > 0) {
+                        scheduleReconnect(peerId, 800);
+                    }
+                }
+            }, HEARTBEAT_MS);
+        }
+
+        function scheduleReconnect(peerId, delayMs) {
+            if (!peerId || peerId === myPeerId || reconnectTimers[peerId]) return;
+            if (!peer || peer.destroyed) return;
+            if (activeConnections[peerId] && activeConnections[peerId].open) return;
+            reconnectTimers[peerId] = setTimeout(function() {
+                delete reconnectTimers[peerId];
+                if (!peer || peer.destroyed) return;
+                if (peer.disconnected) {
+                    try { peer.reconnect(); } catch (e) {}
+                    // coba lagi setelah reconnect signaling
+                    scheduleReconnect(peerId, 2000);
+                    return;
+                }
+                if (activeConnections[peerId] && activeConnections[peerId].open) return;
+                if (pendingConnections[peerId]) return;
+                connectToPeer(peerId);
+            }, delayMs || 1500);
         }
 
         function initPeer(id, name) {
@@ -60,32 +163,18 @@
             myDisplayName = name || id;
 
             try {
-                peer = new Peer(myPeerId, {
-                    debug: 1,
-                    config: {
-                        iceServers: [
-                            { urls: "stun:stun.l.google.com:19302" },
-                            { urls: "stun:stun1.l.google.com:19302" },
-                            { urls: "stun:stun2.l.google.com:19302" },
-                            { urls: "stun:openrelay.metered.ca:80" },
-                            {
-                                urls: [
-                                    "turn:openrelay.metered.ca:80",
-                                    "turn:openrelay.metered.ca:80?transport=tcp",
-                                    "turn:openrelay.metered.ca:443",
-                                    "turns:openrelay.metered.ca:443?transport=tcp"
-                                ],
-                                username: "openrelayproject",
-                                credential: "openrelayproject"
-                            }
-                        ]
-                    }
-                });
+                peer = new Peer(myPeerId, PEER_CONFIG);
 
                 peer.on("open", function(openedId) {
                     console.log("PeerJS connected with ID: " + openedId);
                     if (window.AndroidBridge) {
                         window.AndroidBridge.onPeerOpened(openedId, myDisplayName);
+                    }
+                    // Setelah signaling siap, coba sambungkan ulang peer yang masih punya antrean pesan.
+                    for (const queuedPeerId in pendingMessages) {
+                        if (pendingMessages[queuedPeerId] && pendingMessages[queuedPeerId].length > 0) {
+                            scheduleReconnect(queuedPeerId, 300);
+                        }
                     }
                 });
 
@@ -106,8 +195,25 @@
 
                 peer.on("error", function(err) {
                     console.error("PeerJS error:", err);
+                    const errType = err && err.type ? err.type : "Error";
+                    const errMsg = err && err.message ? err.message : String(err);
                     if (window.AndroidBridge) {
-                        window.AndroidBridge.onPeerError(err.type || "Error", err.message || String(err));
+                        window.AndroidBridge.onPeerError(errType, errMsg);
+                    }
+                    // Untuk peer offline/unavailable, coba lagi sebentar kemudian (tanpa spam UI berlebihan di native).
+                    if (errType === "peer-unavailable") {
+                        // target peer id kadang ada di message; fallback: reconnect semua antrean.
+                        for (const queuedPeerId in pendingMessages) {
+                            if (pendingMessages[queuedPeerId] && pendingMessages[queuedPeerId].length > 0) {
+                                scheduleReconnect(queuedPeerId, 2500);
+                            }
+                        }
+                    } else if (peer && peer.disconnected && !peer.destroyed) {
+                        setTimeout(function() {
+                            if (peer && peer.disconnected && !peer.destroyed) {
+                                try { peer.reconnect(); } catch (e) {}
+                            }
+                        }, 1500);
                     }
                 });
 
@@ -119,9 +225,15 @@
                     if (peer && !peer.destroyed) {
                         setTimeout(function() {
                             if (peer && peer.disconnected && !peer.destroyed) {
-                                peer.reconnect();
+                                try { peer.reconnect(); } catch (e) {}
                             }
-                        }, 2000);
+                        }, 1500);
+                    }
+                });
+
+                peer.on("close", function() {
+                    if (window.AndroidBridge) {
+                        window.AndroidBridge.onPeerError("disconnected", "Peer engine tertutup, perlu inisialisasi ulang.");
                     }
                 });
             } catch (e) {
@@ -143,6 +255,17 @@
             }
             for (const peerId in pendingMessages) {
                 delete pendingMessages[peerId];
+            }
+            for (const peerId in reconnectTimers) {
+                clearTimeout(reconnectTimers[peerId]);
+                delete reconnectTimers[peerId];
+            }
+            for (const peerId in heartbeatTimers) {
+                clearInterval(heartbeatTimers[peerId]);
+                delete heartbeatTimers[peerId];
+            }
+            for (const peerId in lastSeenAt) {
+                delete lastSeenAt[peerId];
             }
             endCallInternal(false);
             if (peer) {
@@ -169,10 +292,12 @@
         function setupConnection(conn) {
             const peerId = conn.peer;
             pendingConnections[peerId] = conn;
+            clearReconnectTimer(peerId);
 
             conn.on("open", function() {
                 delete pendingConnections[peerId];
                 activeConnections[peerId] = conn;
+                clearReconnectTimer(peerId);
                 console.log("Connected P2P to peer: " + peerId);
 
                 const handshake = JSON.stringify({
@@ -182,6 +307,7 @@
                     timestamp: Date.now()
                 });
                 try { conn.send(handshake); } catch (e) { console.error("Handshake send error", e); }
+                startHeartbeat(peerId);
                 flushPendingMessages(peerId, conn);
                 if (window.AndroidBridge) { window.AndroidBridge.onConnectionStatusChanged(peerId, true); }
             });
@@ -189,6 +315,18 @@
             conn.on("data", function(data) {
                 try {
                     const parsed = typeof data === "string" ? JSON.parse(data) : data;
+                    lastSeenAt[peerId] = Date.now();
+
+                    if (parsed.type === "__ping__") {
+                        try {
+                            conn.send(JSON.stringify({ type: "__pong__", ts: Date.now(), from: myPeerId }));
+                        } catch (e) {}
+                        return;
+                    }
+                    if (parsed.type === "__pong__") {
+                        return;
+                    }
+
                     if (parsed.type === "handshake") {
                         knownPeers[parsed.senderId] = parsed.senderName;
                         if (window.AndroidBridge) {
@@ -213,25 +351,42 @@
             conn.on("close", function() {
                 delete pendingConnections[peerId];
                 delete activeConnections[peerId];
+                stopHeartbeat(peerId);
                 if (window.AndroidBridge) { window.AndroidBridge.onConnectionStatusChanged(peerId, false); }
+                // Auto-reconnect kalau masih ada antrean pesan / koneksi penting.
+                if (pendingMessages[peerId] && pendingMessages[peerId].length > 0) {
+                    scheduleReconnect(peerId, 1200);
+                }
             });
 
             conn.on("error", function(err) {
                 console.error("Conn error with " + peerId, err);
                 delete pendingConnections[peerId];
                 delete activeConnections[peerId];
+                stopHeartbeat(peerId);
                 if (window.AndroidBridge) { window.AndroidBridge.onConnectionStatusChanged(peerId, false); }
+                if (pendingMessages[peerId] && pendingMessages[peerId].length > 0) {
+                    scheduleReconnect(peerId, 1500);
+                }
             });
         }
 
         function connectToPeer(targetPeerId) {
             if (!peer || peer.destroyed || !targetPeerId || targetPeerId === myPeerId) return;
+            if (peer.disconnected) {
+                try { peer.reconnect(); } catch (e) {}
+                scheduleReconnect(targetPeerId, 1200);
+                return;
+            }
             if (activeConnections[targetPeerId] && activeConnections[targetPeerId].open) return;
             if (pendingConnections[targetPeerId]) return;
             try {
-                const conn = peer.connect(targetPeerId, { reliable: true });
+                const conn = peer.connect(targetPeerId, DATA_CONN_OPTIONS);
                 if (conn) setupConnection(conn);
-            } catch (e) { console.error("connectToPeer error", e); }
+            } catch (e) {
+                console.error("connectToPeer error", e);
+                scheduleReconnect(targetPeerId, 2000);
+            }
         }
 
         function sendGroupMessage(jsonStr) {
@@ -257,7 +412,14 @@
             }
             if (!pendingMessages[targetPeerId]) pendingMessages[targetPeerId] = [];
             pendingMessages[targetPeerId].push(jsonStr);
-            if (!pendingConnections[targetPeerId]) connectToPeer(targetPeerId);
+            if (pendingMessages[targetPeerId].length > 50) {
+                pendingMessages[targetPeerId] = pendingMessages[targetPeerId].slice(-50);
+            }
+            if (!pendingConnections[targetPeerId]) {
+                connectToPeer(targetPeerId);
+                // fallback retry kalau koneksi belum terbentuk (mis. peer baru online)
+                scheduleReconnect(targetPeerId, 1200);
+            }
         }
 
         // ---- Calls ----

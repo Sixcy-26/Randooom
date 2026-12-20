@@ -152,11 +152,66 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isValidChatMessage(data) {
+      return data.keys().hasOnly([
+          'id', 'type', 'senderId', 'senderName', 'senderUsername',
+          'targetId', 'groupId', 'content', 'timestamp', 'isTyping',
+          'msgStatus', 'replyToId', 'replyToName', 'replyToContent', 'reactions'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.type is string && data.type.size() >= 1 && data.type.size() <= 32 &&
+        data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 64 &&
+        data.senderName is string && data.senderName.size() <= 100 &&
+        data.content is string && data.content.size() <= 20000 &&
+        data.timestamp is int && data.timestamp > 0;
+    }
+
+    function ownsUsername(username) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(username)) &&
+        get(/databases/$(database)/documents/users/$(username)).data.authUid == request.auth.uid;
+    }
+
     // Grup bisa dibaca & dibuat/diperbarui oleh pengguna yang sudah login.
     match /groups/{groupId} {
       allow read: if isAuthenticated();
       allow create, update: if isAuthenticated() && isValidGroup(request.resource.data);
       allow delete: if false;
+    }
+
+    // Global chat messages (hybrid P2P + Firebase sync)
+    match /global_chat_messages/{messageId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        isValidChatMessage(request.resource.data) &&
+        request.resource.data.id == messageId &&
+        ownsUsername(request.resource.data.senderId);
+      allow update, delete: if false;
+    }
+
+    // Group chat messages (hybrid P2P + Firebase sync)
+    match /groups/{groupId}/messages/{messageId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        isValidChatMessage(request.resource.data) &&
+        request.resource.data.id == messageId &&
+        request.resource.data.groupId == groupId &&
+        ownsUsername(request.resource.data.senderId) &&
+        exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds.hasAny([request.resource.data.senderId]);
+      allow update, delete: if false;
+    }
+
+    // Private chat inbox (hybrid P2P + Firebase sync)
+    // Document path is scoped by recipient username for simple secure reads.
+    match /users/{username}/private_inbox/{messageId} {
+      allow read: if isAuthenticated() && ownsUsername(username);
+      allow create: if isAuthenticated() &&
+        isValidChatMessage(request.resource.data) &&
+        request.resource.data.id == messageId &&
+        ownsUsername(request.resource.data.senderId) &&
+        request.resource.data.targetId == username;
+      allow update, delete: if false;
     }
 
     // Default deny for everything else.

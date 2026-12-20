@@ -733,7 +733,7 @@ private fun CallOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 24.dp),
+                    .padding(top = 36.dp, start = 20.dp, end = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val title = if (call.isVideo) "Video Call" else "Telepon"
@@ -745,10 +745,14 @@ private fun CallOverlay(
                     else -> call.status
                 }
                 Text(text = title, color = Color.White)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = call.peerName.ifBlank { call.peerId },
+                    color = Color.White,
+                    maxLines = 1
+                )
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = call.peerName.ifBlank { call.peerId }, color = Color.White)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(text = status, color = Color(0xFFB0BEC5))
+                Text(text = status, color = Color(0xFFB0BEC5), maxLines = 1)
             }
 
             Row(
