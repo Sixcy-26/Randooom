@@ -240,9 +240,16 @@
                 });
 
                 peer.on("call", function(call) {
-                    // Jika sedang ada panggilan aktif, tolak panggilan baru agar tidak bentrok.
+                    // Jika sedang ada panggilan aktif, tolak panggilan baru dan kirim sinyal busy/reject ke pemanggil.
                     if (currentCall || pendingIncomingCall) {
-                        try { call.close(); } catch (e) {}
+                        try {
+                            const busyPeer = call.peer;
+                            call.close();
+                            if (busyPeer) {
+                                const msg = JSON.stringify({ type: 'call_reject', senderId: myPeerId, senderName: myDisplayName, targetId: busyPeer, content: 'busy', timestamp: Date.now() });
+                                sendPrivateMessage(busyPeer, msg);
+                            }
+                        } catch (e) {}
                         return;
                     }
                     pendingIncomingCall = call;
@@ -603,6 +610,20 @@
 
         function attachCall(call) {
             currentCall = call;
+            if (call.peerConnection) {
+                call.peerConnection.oniceconnectionstatechange = function() {
+                    const state = call.peerConnection.iceConnectionState;
+                    console.log("ICE connection state changed:", state);
+                    if (state === "failed" || state === "disconnected") {
+                        notifyCallError("Koneksi P2P panggilan terputus (" + state + ").");
+                        endCallInternal(false);
+                    } else if (state === "connected" || state === "completed") {
+                        clearCallTimeout();
+                        showCallUi(currentCallPeer, currentCallVideo, currentCallVideo ? 'Video call terhubung' : 'Panggilan suara terhubung');
+                        notifyCallState('connected');
+                    }
+                };
+            }
             call.on('stream', function(remoteStream) {
                 clearCallTimeout();
                 const rv = document.getElementById('remoteVideo');
@@ -639,6 +660,10 @@
                 currentCallPeer = targetPeerId;
                 currentCallVideo = !!video;
                 showCallUi(targetPeerId, !!video, 'Memanggil...');
+
+                // Pastikan koneksi data/signaling ke target peer terbentuk
+                connectToPeer(targetPeerId);
+
                 localStream = await getMedia(!!video);
                 const lv = document.getElementById('localVideo');
                 lv.muted = true;
