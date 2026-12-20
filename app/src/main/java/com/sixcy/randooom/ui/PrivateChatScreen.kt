@@ -1,12 +1,18 @@
 package com.sixcy.randooom.ui
 
+import android.Manifest
 import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -22,11 +28,18 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.ByteArrayOutputStream
+import java.io.File
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +73,8 @@ fun PrivateChatScreen(
     onSendReaction: (String, String) -> Unit = { _, _ -> },
     onTypingChanged: (Boolean) -> Unit,
     onMarkAsRead: () -> Unit,
-    onStartCall: (Boolean) -> Unit = {}
+    onStartCall: (Boolean) -> Unit = {},
+    onSendAttachment: (String, String) -> Unit = { _, _ -> }
 ) {
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -68,6 +82,102 @@ fun PrivateChatScreen(
     val context = LocalContext.current
     var selectedMessage by remember { mutableStateOf<PeerMessage?>(null) }
     var replyTo by remember { mutableStateOf<PeerMessage?>(null) }
+    var showMediaPicker by remember { mutableStateOf(false) }
+    var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (!isGranted) {
+            Toast.makeText(context, "Izin kamera diperlukan.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val takePhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingPhotoUri
+        if (success && uri != null) {
+            try {
+                val input = context.contentResolver.openInputStream(uri)
+                val bytes = input?.use { it.readBytes() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bitmap != null) {
+                        val out = ByteArrayOutputStream()
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
+                        val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                        onSendAttachment("image", "data:image/jpeg;base64,$base64")
+                    }
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "Gagal memproses foto: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val recordVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo()
+    ) { success ->
+        val uri = pendingVideoUri
+        if (success && uri != null) {
+            onSendAttachment("video", uri.toString())
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val type = context.contentResolver.getType(uri) ?: ""
+                if (type.startsWith("image/")) {
+                    val input = context.contentResolver.openInputStream(uri)
+                    val bytes = input?.use { it.readBytes() }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (bitmap != null) {
+                            val out = ByteArrayOutputStream()
+                            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
+                            val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                            onSendAttachment("image", "data:image/jpeg;base64,$base64")
+                        } else {
+                            Toast.makeText(context, "Bukan foto.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else if (type.startsWith("video/")) {
+                    onSendAttachment("video", uri.toString())
+                } else {
+                    Toast.makeText(context, "Pilih foto atau video.", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "Gagal membuka media: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun launchCamera(isVideo: Boolean) {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
+        val suffix = if (isVideo) ".mp4" else ".jpg"
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "capture_${System.currentTimeMillis()}$suffix")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        if (isVideo) {
+            pendingVideoUri = uri
+            recordVideoLauncher.launch(uri)
+        } else {
+            pendingPhotoUri = uri
+            takePhotoLauncher.launch(uri)
+        }
+    }
 
     fun saveImageMessage(msg: PeerMessage) {
         try {
@@ -283,7 +393,38 @@ fun PrivateChatScreen(
                                                     .clip(RoundedCornerShape(10.dp)),
                                                 contentScale = ContentScale.Crop
                                             )
-                                        } else {
+                                        } else if (msg.type == "video") {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .widthIn(max = 260.dp)
+                                        .combinedClickable(
+                                            onClick = {
+                                                runCatching {
+                                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                        setDataAndType(Uri.parse(msg.content), "video/*")
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    context.startActivity(intent)
+                                                }.onFailure {
+                                                    Toast.makeText(context, "Tidak ada pemutar video.", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            onLongClick = { selectedMessage = msg }
+                                        )
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text("Video (ketuk untuk buka)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        Text(
+                                            text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.align(Alignment.End).padding(top = 4.dp)
+                                        )
+                                    }
+                                }
+                            } else {
                                             Text("🖼️ Gambar", fontSize = 13.sp)
                                         }
                                         Text(
@@ -387,6 +528,44 @@ fun PrivateChatScreen(
                 )
             }
 
+            if (showMediaPicker) {
+                AlertDialog(
+                    onDismissRequest = { showMediaPicker = false },
+                    title = { Text("Kirim Foto / Video") },
+                    text = { Text("Pilih sumber media") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showMediaPicker = false
+                            launchCamera(false)
+                        }) {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Kamera Foto")
+                        }
+                    },
+                    dismissButton = {
+                        Row {
+                            TextButton(onClick = {
+                                showMediaPicker = false
+                                launchCamera(true)
+                            }) {
+                                Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Kamera Video")
+                            }
+                            TextButton(onClick = {
+                                showMediaPicker = false
+                                galleryLauncher.launch(arrayOf("image/*", "video/*"))
+                            }) {
+                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Galeri")
+                            }
+                        }
+                    }
+                )
+            }
+
             if (replyTo != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -410,6 +589,14 @@ fun PrivateChatScreen(
                         .padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(onClick = { showMediaPicker = true }) {
+                        Icon(
+                            imageVector = Icons.Default.CameraAlt,
+                            contentDescription = "Lampiran",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = {

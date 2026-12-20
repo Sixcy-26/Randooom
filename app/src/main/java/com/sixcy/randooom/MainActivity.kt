@@ -436,6 +436,9 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     onStartCall = { video ->
                                         viewModel.startCall(friendId, video)
+                                    },
+                                    onSendAttachment = { type, content ->
+                                        viewModel.sendPrivateAttachment(friendId, type, content)
                                     }
                                 )
                             }

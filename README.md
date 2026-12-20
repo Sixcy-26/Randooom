@@ -35,6 +35,13 @@
 - **Auto Cek Update + Notifikasi:** Aplikasi mengecek update dari GitHub Releases (saat dibuka/kembali ke foreground dan berkala saat service aktif), lalu menampilkan notifikasi jika ada versi baru.
 - **Cek Update Manual:** Tombol cek update di halaman Pengaturan.
 
+## Pembaruan v2.0.5
+
+- Prioritas konektivitas chat: P2P utama, fallback otomatis ke Firebase saat P2P offline (termasuk grup/privat/receipt).
+- Indikator status terpisah di UI: `Firebase` online/offline dan `P2P` online/offline.
+- Chat privat mendukung kirim foto/video (kamera/galeri).
+- Perbaikan status koneksi Firebase agar tidak salah tampil offline saat data berasal dari cache.
+
 ## Pembaruan v2.0.4
 
 - Koneksi P2P lebih stabil (optimasi WebRTC/PeerJS, heartbeat, dan auto-reconnect).

@@ -281,27 +281,36 @@ fun MainScreen(
                                 modifier = Modifier.height(28.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
+                            // Firebase status
                             Box(
                                 modifier = Modifier
-                                    .size(9.dp)
+                                    .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isP2pReady -> Color(0xFF4CAF50)
-                                            isOnlineConnected -> Color(0xFF2196F3)
-                                            else -> Color(0xFFFFA000)
-                                        }
-                                    )
+                                    .background(if (isOnlineConnected) Color(0xFF4CAF50) else Color(0xFFF44336))
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = when {
-                                    connectedPeerIds.isNotEmpty() -> "P2P (${connectedPeerIds.size})"
-                                    isP2pReady -> "P2P Siap"
-                                    isOnlineConnected -> "Online"
-                                    else -> "Menghubungkan"
+                                text = if (isOnlineConnected) "Firebase" else "Firebase off",
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            // P2P status
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isP2pReady) Color(0xFF4CAF50) else Color(0xFFF44336))
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = if (isP2pReady) {
+                                    if (connectedPeerIds.isNotEmpty()) "P2P (${connectedPeerIds.size})" else "P2P"
+                                } else {
+                                    "P2P off"
                                 },
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 maxLines = 1,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
@@ -373,7 +382,8 @@ fun MainScreen(
                     onSendMessage = onSendGroupMessage,
                     onSendPing = onSendGroupPing,
                     onSendAttachment = onSendGroupAttachment,
-                    onSendReaction = onSendGroupReaction
+                    onSendReaction = onSendGroupReaction,
+                    isOnlineConnected = isOnlineConnected
                 )
                 3 -> ChatGroupsScreen(
                     groups = chatGroups,

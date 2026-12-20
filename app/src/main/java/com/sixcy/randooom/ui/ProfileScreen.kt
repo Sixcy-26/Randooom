@@ -32,16 +32,14 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit,
     onLogout: () -> Unit
 ) {
-    val connectionText = when {
-        connectedPeerIds.isNotEmpty() -> "P2P (${connectedPeerIds.size})"
-        isP2pReady -> "P2P Siap"
-        isOnlineConnected -> "Online"
-        else -> "Menghubungkan"
-    }
-    val connectionColor = when {
-        connectedPeerIds.isNotEmpty() || isP2pReady -> Color(0xFF4CAF50)
-        isOnlineConnected -> Color(0xFF2196F3)
-        else -> Color(0xFFFFA000)
+    val firebaseColor = if (isOnlineConnected) Color(0xFF4CAF50) else Color(0xFFF44336)
+    val firebaseText = if (isOnlineConnected) "Firebase: Online" else "Firebase: Offline"
+    val p2pColor = if (isP2pReady) Color(0xFF4CAF50) else Color(0xFFF44336)
+    val p2pText = if (isP2pReady) {
+        val n = connectedPeerIds.size
+        if (n > 0) "P2P: Online ($n peer)" else "P2P: Online"
+    } else {
+        "P2P: Offline"
     }
 
     Column(
@@ -96,14 +94,30 @@ fun ProfileScreen(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(connectionColor)
+                            .background(firebaseColor)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = connectionText,
+                        text = firebaseText,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = connectionColor
+                        color = firebaseColor
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(p2pColor)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = p2pText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p2pColor
                     )
                 }
             }

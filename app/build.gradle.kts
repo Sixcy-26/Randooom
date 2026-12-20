@@ -13,8 +13,8 @@ android {
         applicationId = "com.sixcy.randooom"
         minSdk = 23
         targetSdk = 37
-        versionCode = 5
-        versionName = "2.0.4"
+        versionCode = 6
+        versionName = "2.0.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

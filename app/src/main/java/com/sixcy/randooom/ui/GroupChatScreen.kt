@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.ui
+package com.sixcy.randooom.ui
 
 import android.Manifest
 import android.content.ContentValues
@@ -70,6 +70,7 @@ fun GroupChatScreen(
     groupName: String = "Randooom Chat Global",
     senderPhotos: Map<String, String?> = emptyMap(),
     onBack: (() -> Unit)? = null,
+    isOnlineConnected: Boolean = true,
     onSendMessage: (String, String?, String?, String?) -> Unit,
     onSendPing: () -> Unit,
     onSendAttachment: (String, String) -> Unit = { _, _ -> },
@@ -254,19 +255,15 @@ fun GroupChatScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = when {
-                            connectedPeerCount > 0 -> "🌐 $groupName • $connectedPeerCount peer terhubung"
-                            isP2pReady -> "🌐 $groupName (siap terhubung)"
-                            else -> "⏳ $groupName - menghubungkan"
-                        },
+                        text = groupName,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                     Text(
-                        text = "🟢 $onlineUserCount user online",
+                        text = "Firebase:  | P2P:  () |  user online",
                         fontSize = 11.sp,
-                        color = if (onlineUserCount > 0) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
                     )
                 }
                 Text(
