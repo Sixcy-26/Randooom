@@ -1,0 +1,451 @@
+package com.sixcy.randooom.ui
+
+import android.content.ContentValues
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sixcy.randooom.peer.PeerMessage
+import com.sixcy.randooom.peer.PeerUser
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun PrivateChatScreen(
+    currentUser: PeerUser?,
+    friend: PeerUser,
+    messages: List<PeerMessage>,
+    isTyping: Boolean,
+    isDirectP2pConnected: Boolean = false,
+    onBack: () -> Unit,
+    onSendMessage: (String, String?, String?, String?) -> Unit,
+    onSendPing: () -> Unit,
+    onSendReaction: (String, String) -> Unit = { _, _ -> },
+    onTypingChanged: (Boolean) -> Unit,
+    onMarkAsRead: () -> Unit,
+    onStartCall: (Boolean) -> Unit = {}
+) {
+    var inputText by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var selectedMessage by remember { mutableStateOf<PeerMessage?>(null) }
+    var replyTo by remember { mutableStateOf<PeerMessage?>(null) }
+
+    fun saveImageMessage(msg: PeerMessage) {
+        try {
+            if (!msg.content.startsWith("data:image")) {
+                Toast.makeText(context, "Bukan foto.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val base64 = msg.content.substringAfter(",", "")
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (bitmap == null) {
+                Toast.makeText(context, "Gagal membaca foto.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val filename = "randooom_${msg.timestamp}.jpg"
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Randooom")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri == null) {
+                Toast.makeText(context, "Gagal menyimpan foto.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            resolver.openOutputStream(uri)?.use { out ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            Toast.makeText(context, "Foto disimpan ke Galeri.", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Gagal menyimpan foto: ${e.message ?: "error"}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        onMarkAsRead()
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size - 1)
+            onMarkAsRead()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        UserAvatar(
+                            name = friend.fullName,
+                            photoBase64 = friend.photoBase64,
+                            size = 36.dp,
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = friend.name,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                            Text(
+                                text = when {
+                                    isTyping -> "✍️ Sedang mengetik..."
+                                    isDirectP2pConnected -> "Terhubung P2P • @${friend.username} • \"${friend.statusMessage}\""
+                                    friend.isOnline -> "Online (menghubungkan P2P...) • @${friend.username}"
+                                    else -> "Offline • @${friend.username} • \"${friend.statusMessage}\""
+                                },
+                                fontSize = 10.sp,
+                                color = when {
+                                    isTyping -> Color(0xFFFF9800)
+                                    isDirectP2pConnected -> Color(0xFF4CAF50)
+                                    friend.isOnline -> Color(0xFF2196F3)
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Kembali"
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { onStartCall(false) }) {
+                        Icon(
+                            imageVector = Icons.Default.Call,
+                            contentDescription = "Telepon",
+                            tint = AuroraColors.Cyan
+                        )
+                    }
+                    IconButton(onClick = { onStartCall(true) }) {
+                        Icon(
+                            imageVector = Icons.Default.Videocam,
+                            contentDescription = "Video Call",
+                            tint = AuroraColors.Cyan
+                        )
+                    }
+                    // BBM Ping! Button
+                    IconButton(onClick = onSendPing) {
+                        Icon(
+                            imageVector = Icons.Default.FlashOn,
+                            contentDescription = "Kirim Ping!",
+                            tint = Color(0xFFFFC107)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = AuroraColors.Glass,
+                    titleContentColor = AuroraColors.Ink,
+                    actionIconContentColor = AuroraColors.Ink
+                )
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(messages) { msg ->
+                    val isMe = msg.senderId == currentUser?.id
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        if (!isMe) {
+                            UserAvatar(
+                                name = friend.fullName,
+                                photoBase64 = friend.photoBase64,
+                                size = 28.dp,
+                                fontSize = 11.sp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+
+                        Column(
+                            horizontalAlignment = if (isMe) Alignment.End else Alignment.Start,
+                            modifier = Modifier.combinedClickable(
+                                onClick = {},
+                                onLongClick = { selectedMessage = msg }
+                            )
+                        ) {
+                            if (!msg.replyToContent.isNullOrBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.padding(bottom = 4.dp).widthIn(max = 260.dp)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                        Text(
+                                            text = "Balas ${msg.replyToName ?: ""}",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AuroraColors.Cyan
+                                        )
+                                        Text(
+                                            text = msg.replyToContent.take(60),
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (msg.type == "image" && msg.content.startsWith("data:image")) {
+                                val bytes = remember(msg.id) {
+                                    runCatching {
+                                        val base64 = msg.content.substringAfter(",", "")
+                                        Base64.decode(base64, Base64.DEFAULT)
+                                    }.getOrNull()
+                                }
+                                val bitmap = remember(msg.id) { bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.widthIn(max = 260.dp)
+                                ) {
+                                    Column(modifier = Modifier.padding(6.dp)) {
+                                        if (bitmap != null) {
+                                            Image(
+                                                bitmap = bitmap.asImageBitmap(),
+                                                contentDescription = "Gambar",
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 260.dp)
+                                                    .clip(RoundedCornerShape(10.dp)),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        } else {
+                                            Text("🖼️ Gambar", fontSize = 13.sp)
+                                        }
+                                        Text(
+                                            text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.align(Alignment.End).padding(top = 4.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                AuroraMessageBubble(
+                                    isOutgoing = isMe,
+                                    text = msg.content,
+                                    time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
+                                    msgStatus = msg.msgStatus
+                                )
+                            }
+
+                            if (msg.reactions.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.padding(top = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    msg.reactions.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                        ) {
+                                            Text(
+                                                text = if (count > 1) "$emoji $count" else emoji,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isMe) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            UserAvatar(
+                                name = currentUser?.fullName ?: "Saya",
+                                photoBase64 = currentUser?.photoBase64,
+                                size = 28.dp,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            val actionMsg = selectedMessage
+            if (actionMsg != null) {
+                AlertDialog(
+                    onDismissRequest = { selectedMessage = null },
+                    title = { Text("Aksi Pesan") },
+                    text = {
+                        Column {
+                            TextButton(onClick = {
+                                replyTo = actionMsg
+                                selectedMessage = null
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Balas")
+                            }
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(actionMsg.content))
+                                selectedMessage = null
+                            }) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Salin")
+                            }
+                            if (actionMsg.type == "image" && actionMsg.content.startsWith("data:image")) {
+                                TextButton(onClick = {
+                                    saveImageMessage(actionMsg)
+                                    selectedMessage = null
+                                }) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Simpan foto")
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("👍", "❤️", "😂", "🔥", "😮").forEach { emoji ->
+                                    TextButton(onClick = {
+                                        onSendReaction(actionMsg.id, emoji)
+                                        selectedMessage = null
+                                    }) { Text(emoji) }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { selectedMessage = null }) { Text("Tutup") }
+                    }
+                )
+            }
+
+            if (replyTo != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Membalas ${replyTo?.senderName ?: ""}", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = AuroraColors.Cyan)
+                        Text(replyTo?.content?.take(60) ?: "", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { replyTo = null }) { Text("Batal") }
+                }
+            }
+
+            // Input Row
+            AuroraCard(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = {
+                            inputText = it
+                            onTypingChanged(it.isNotEmpty())
+                        },
+                        placeholder = { Text("Ketik pesan pribadi...") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        maxLines = 3
+                    )
+
+                    IconButton(
+                        onClick = {
+                            if (inputText.trim().isNotEmpty()) {
+                                onSendMessage(inputText, replyTo?.id, replyTo?.senderName, replyTo?.content)
+                                inputText = ""
+                                replyTo = null
+                                onTypingChanged(false)
+                            }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Kirim",
+                            tint = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
