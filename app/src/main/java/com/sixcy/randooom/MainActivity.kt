@@ -182,6 +182,7 @@ class MainActivity : AppCompatActivity() {
                         val isOnlineConnected by viewModel.isOnlineConnected.collectAsState()
                         val isP2pReady by viewModel.isP2pReady.collectAsState()
                         val connectedPeerIds by viewModel.connectedPeerIds.collectAsState()
+                        val friendRequests by viewModel.friendRequests.collectAsState()
                         val onlineError by viewModel.onlineError.collectAsState()
                         val callError by viewModel.callError.collectAsState()
                         val activeCall by viewModel.activeCall.collectAsState()
@@ -310,6 +311,9 @@ class MainActivity : AppCompatActivity() {
                                     groupChatMessages = groupChatMessages,
                                     peers = peers,
                                     privateMessages = privateMessagesMap,
+                                    friendRequests = friendRequests,
+                                    onAcceptRequest = { senderId -> viewModel.acceptFriendRequest(senderId) { _, _ -> } },
+                                    onRejectRequest = { senderId -> viewModel.rejectFriendRequest(senderId) { _, _ -> } },
                                     isOnlineConnected = isOnlineConnected,
                                     isP2pReady = isP2pReady,
                                     connectedPeerIds = connectedPeerIds,
@@ -337,7 +341,7 @@ class MainActivity : AppCompatActivity() {
                                         navController.navigate("group_chat/$groupId")
                                     },
                                     onAddFriend = { friendId ->
-                                        viewModel.addFriend(friendId)
+                                        viewModel.sendFriendRequest(friendId) { _, _ -> }
                                     },
                                     onOpenPrivateChat = { friend ->
                                         viewModel.connectToPeer(friend.id)

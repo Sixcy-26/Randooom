@@ -84,7 +84,8 @@ service cloud.firestore {
         'lastSeen',
         'createdAt',
         'authUid',
-        'photoBase64'
+        'photoBase64',
+        'friendRequests'
       ];
       return hasOnlyAllowedFields(data, allowedFields) &&
         hasRequiredFields(data, requiredFields) &&
@@ -101,6 +102,7 @@ service cloud.firestore {
         data.friends is list &&
         data.friends.size() <= 500 &&
         (!('chatGroups' in data) || (data.chatGroups is list && data.chatGroups.size() <= 100)) &&
+        (!('friendRequests' in data) || (data.friendRequests is list && data.friendRequests.size() <= 100)) &&
         data.isOnline is bool &&
         data.lastSeen is int &&
         data.lastSeen > 0 &&

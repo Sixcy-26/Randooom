@@ -24,8 +24,12 @@ import com.sixcy.randooom.peer.PeerUser
 @Composable
 fun FriendsScreen(
     friends: List<PeerUser>,
+    friendRequests: List<String>,
+    allPeers: List<PeerUser>,
     connectedPeerIds: Set<String>,
     privateMessages: Map<String, List<PeerMessage>> = emptyMap(),
+    onAcceptRequest: (String) -> Unit,
+    onRejectRequest: (String) -> Unit,
     onOpenPrivateChat: (PeerUser) -> Unit,
     onBrowseMembers: () -> Unit
 ) {
@@ -46,6 +50,68 @@ fun FriendsScreen(
         )
 
         Spacer(modifier = Modifier.height(12.dp))
+
+        if (friendRequests.isNotEmpty()) {
+            Text(
+                text = "Permintaan Pertemanan (${friendRequests.size})",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = AuroraColors.Cyan,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.heightIn(max = 220.dp)
+            ) {
+                items(friendRequests, key = { it }) { reqId ->
+                    val requester = allPeers.find { it.id == reqId } ?: PeerUser(
+                        id = reqId,
+                        username = reqId,
+                        fullName = reqId,
+                        isOnline = true
+                    )
+                    AuroraCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UserAvatar(
+                                name = requester.fullName,
+                                photoBase64 = requester.photoBase64,
+                                size = 40.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(requester.fullName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text("@${requester.username}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Button(
+                                onClick = { onAcceptRequest(reqId) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF43A047)),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Terima", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Button(
+                                onClick = { onRejectRequest(reqId) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935)),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Tolak", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = AuroraColors.Line)
+            Spacer(modifier = Modifier.height(12.dp))
+        }
 
         if (friends.isEmpty()) {
             Box(

@@ -79,6 +79,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
     private val _callError = MutableStateFlow<String?>(null)
     val callError: StateFlow<String?> = _callError.asStateFlow()
 
+    private val _friendRequests = MutableStateFlow<List<String>>(emptyList())
+    val friendRequests: StateFlow<List<String>> = _friendRequests.asStateFlow()
+
     private val _activeCall = MutableStateFlow<CallUiState?>(null)
     val activeCall: StateFlow<CallUiState?> = _activeCall.asStateFlow()
 
@@ -527,8 +530,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                     val status = snapshot.getString("statusMessage") ?: "Online (P2P Ready)"
                     val isOnline = snapshot.getBoolean("isOnline") ?: true
                     val friends = parseFriendIds(snapshot.get("friends"))
+                    val reqs = parseFriendIds(snapshot.get("friendRequests"))
                     cachedFriendIds = friends
                     saveFriendsCache(cleanUsername, friends)
+                    _friendRequests.value = reqs.toList()
 
                     val updatedUser = PeerUser(
                         id = cleanUsername,
@@ -893,8 +898,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         val fullName = document.getString("fullName") ?: username
         val status = document.getString("statusMessage") ?: "Online (P2P Ready)"
         val friends = parseFriendIds(document.get("friends"))
+        val reqs = parseFriendIds(document.get("friendRequests"))
         cachedFriendIds = friends
         saveFriendsCache(username, friends)
+        _friendRequests.value = reqs.toList()
 
         val remoteUser = PeerUser(
             id = username,
@@ -1155,27 +1162,67 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
             }
     }
 
-    fun addFriend(peerId: String) {
-        val current = _currentUser.value ?: return
-        val cleanPeerId = peerId.trim().lowercase()
-        if (cleanPeerId.isEmpty() || cleanPeerId == current.id) return
+    fun sendFriendRequest(targetPeerId: String, onResult: (Boolean, String?) -> Unit) {
+        val user = _currentUser.value ?: return
+        val cleanTarget = targetPeerId.trim().lowercase()
+        if (cleanTarget.isEmpty() || cleanTarget == user.username) {
+            onResult(false, "Tidak dapat menambah diri sendiri.")
+            return
+        }
+        if (cachedFriendIds.contains(cleanTarget)) {
+            onResult(false, "Sudah menjadi teman.")
+            return
+        }
 
-        val alreadyFriend = cachedFriendIds.contains(cleanPeerId)
-        cachedFriendIds = cachedFriendIds + cleanPeerId
-        saveFriendsCache(current.username, cachedFriendIds)
-        mergePeersAndFriends()
-        connectToPeer(cleanPeerId)
-
-        // Use FieldValue.arrayUnion so adding from one device never overwrites friends added on another
-        db.collection("users").document(current.username)
-            .update("friends", FieldValue.arrayUnion(cleanPeerId))
+        db.collection("users").document(cleanTarget)
+            .set(mapOf<String, Any>("friendRequests" to FieldValue.arrayUnion(user.username)), SetOptions.merge())
+            .addOnSuccessListener {
+                onResult(true, "Permintaan pertemanan terkirim!")
+            }
             .addOnFailureListener { e ->
-                if (!alreadyFriend) {
-                    cachedFriendIds = cachedFriendIds - cleanPeerId
-                    saveFriendsCache(current.username, cachedFriendIds)
-                    mergePeersAndFriends()
-                }
-                _onlineError.value = friendlyFirestoreError(e)
+                onResult(false, friendlyFirestoreError(e))
+            }
+    }
+
+    fun acceptFriendRequest(senderId: String, onResult: (Boolean, String?) -> Unit) {
+        val user = _currentUser.value ?: return
+        val cleanSender = senderId.trim().lowercase()
+        if (cleanSender.isEmpty()) return
+
+        val batch = db.batch()
+        val myRef = db.collection("users").document(user.username)
+        val senderRef = db.collection("users").document(cleanSender)
+
+        batch.set(myRef, mapOf<String, Any>("friends" to FieldValue.arrayUnion(cleanSender), "friendRequests" to FieldValue.arrayRemove(cleanSender)), SetOptions.merge())
+        batch.set(senderRef, mapOf<String, Any>("friends" to FieldValue.arrayUnion(user.username)), SetOptions.merge())
+
+        batch.commit()
+            .addOnSuccessListener {
+                cachedFriendIds = cachedFriendIds + cleanSender
+                saveFriendsCache(user.username, cachedFriendIds)
+                _friendRequests.update { it - cleanSender }
+                mergePeersAndFriends()
+                connectToPeer(cleanSender)
+                onResult(true, null)
+            }
+            .addOnFailureListener { e ->
+                onResult(false, friendlyFirestoreError(e))
+            }
+    }
+
+    fun rejectFriendRequest(senderId: String, onResult: (Boolean, String?) -> Unit) {
+        val user = _currentUser.value ?: return
+        val cleanSender = senderId.trim().lowercase()
+        if (cleanSender.isEmpty()) return
+
+        db.collection("users").document(user.username)
+            .set(mapOf<String, Any>("friendRequests" to FieldValue.arrayRemove(cleanSender)), SetOptions.merge())
+            .addOnSuccessListener {
+                _friendRequests.update { it - cleanSender }
+                onResult(true, null)
+            }
+            .addOnFailureListener { e ->
+                onResult(false, friendlyFirestoreError(e))
             }
     }
 
