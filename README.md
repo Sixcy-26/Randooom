@@ -36,6 +36,14 @@
 - **Auto Cek Update + Notifikasi:** Aplikasi mengecek update dari GitHub Releases (saat dibuka/kembali ke foreground dan berkala saat service aktif), lalu menampilkan notifikasi jika ada versi baru.
 - **Cek Update Manual:** Tombol cek update di halaman Pengaturan.
 
+## Pembaruan v2.0.7
+
+- **Pilihan Tema Aplikasi:** Tambah pengaturan tema di menu Pengaturan (Mods Solid default, Aurora Cyberpunk, Midnight Solid) dengan preferensi tema yang tersimpan dan langsung diterapkan.
+- **Bersihkan Riwayat Chat:** Tambah tombol bersihkan chat di chat privat/grup/global serta opsi "Bersihkan Semua Riwayat Chat" di Pengaturan untuk menghapus riwayat privat, grup, dan global.
+- **Konsistensi UI Tema:** Warna header/footer/dialog/input kini mengikuti tema aktif (menggantikan beberapa warna hardcoded) agar tampilan lebih konsisten.
+- **Pembersihan Pesan Firebase Setelah Diproses:** Pesan yang diterima dari Firebase (termasuk reaction/receipt/typing/self-echo) dibersihkan setelah diproses untuk mengurangi penumpukan dan pemrosesan ulang.
+- **Bump Versi Aplikasi:** Versi aplikasi diperbarui ke `2.0.7` (`versionCode 8`).
+
 ## Pembaruan v2.0.6a
 
 - **Status Online di Background**: Pengguna tetap berstatus *online* saat keluar dari aplikasi (beralih ke background/home screen) dan hanya offline saat benar-benar melakukan *logout*.
