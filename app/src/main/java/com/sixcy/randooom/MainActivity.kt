@@ -86,6 +86,7 @@ import com.sixcy.randooom.ui.MainScreen
 import com.sixcy.randooom.ui.PrivateChatScreen
 import com.sixcy.randooom.ui.RandooomAppTheme
 import com.sixcy.randooom.ui.SettingsScreen
+import com.sixcy.randooom.ui.UpdateGateScreen
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -228,6 +229,11 @@ class MainActivity : AppCompatActivity() {
                                 }
                             )
                         }
+
+                        var updateReady by remember { mutableStateOf(false) }
+                        if (!updateReady) {
+                            UpdateGateScreen(onUpToDate = { updateReady = true })
+                        } else {
 
                         val call = activeCall
                         if (call != null) {
@@ -495,6 +501,7 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 )
                             }
+                        }
                         }
                         }
                     }
