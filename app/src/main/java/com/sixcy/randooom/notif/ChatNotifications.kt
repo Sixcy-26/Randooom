@@ -47,6 +47,12 @@ object ChatNotifications {
     var isAppInForeground: Boolean = false
 
     @Volatile
+    var activeChatType: String? = null
+
+    @Volatile
+    var activeChatId: String? = null
+
+    @Volatile
     private var activeRingtone: Ringtone? = null
     @Volatile
     private var activeCallRingtone: Ringtone? = null
@@ -404,6 +410,7 @@ object ChatNotifications {
 
         if (isChatMuted(context, chatId ?: "")) return
         if (isMuted(context, normalizedType)) return
+        if (isAppInForeground && activeChatType == normalizedType) return
 
         val vibrateEnabled = isChatVibrateEnabled(context, chatId ?: "", isVibrationEnabled(context, normalizedType))
         val customRingtoneStr = getChatRingtoneUri(context, chatId ?: "")

@@ -41,7 +41,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.sixcy.randooom.peer.PeerUser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.sixcy.randooom.peer.ProfilePhotoHelper
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -489,24 +494,63 @@ private fun AppSettings(
     onRequestAppPermissions: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val version = "v${com.sixcy.randooom.BuildConfig.VERSION_NAME}"
     var updateMsg by remember { mutableStateOf("") }
     var downloadUrl by remember { mutableStateOf("") }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var hasNewVersion by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var installError by remember { mutableStateOf<String?>(null) }
+
+    fun startDownloadInstall(url: String) {
+        if (isDownloadingUpdate) return
+        val isApk = url.contains(".apk", ignoreCase = true)
+        if (!isApk) {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            return
+        }
+        val existing = downloadedApk
+        if (existing != null && existing.exists()) {
+            installError = installDownloadedApk(context, existing)
+            return
+        }
+        isDownloadingUpdate = true
+        downloadProgress = 0
+        installError = null
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    downloadApk(context, url) { p -> downloadProgress = p }
+                }
+                downloadedApk = file
+                installError = installDownloadedApk(context, file)
+            } catch (e: Exception) {
+                installError = e.message ?: "Gagal mengunduh update."
+            } finally {
+                isDownloadingUpdate = false
+            }
+        }
+    }
 
     SectionHeader("Info")
     SettingsGroup {
         SettingsActionRow(Icons.Default.Info, "Versi aplikasi", version) {
-            if (onCheckUpdate != null) {
+            if (onCheckUpdate != null && !isCheckingUpdate && !isDownloadingUpdate) {
                 isCheckingUpdate = true
+                installError = null
                 onCheckUpdate { hasUp, _, msg, url ->
                     isCheckingUpdate = false
                     hasNewVersion = hasUp
                     updateMsg = msg
                     downloadUrl = url
                     showUpdateDialog = true
+                    if (hasUp && url.contains(".apk", ignoreCase = true)) {
+                        startDownloadInstall(url)
+                    }
                 }
             }
         }
@@ -517,23 +561,61 @@ private fun AppSettings(
                 Text("Memeriksa update...", fontSize = 12.sp, color = AuroraColors.Muted)
             }
         }
+        if (isDownloadingUpdate) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("Mengunduh update... $downloadProgress%", fontSize = 12.sp, color = AuroraColors.Muted)
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(progress = { downloadProgress / 100f }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        if (installError != null) {
+            Text(installError ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
     }
 
     if (showUpdateDialog) {
         AlertDialog(
-            onDismissRequest = { showUpdateDialog = false },
+            onDismissRequest = { if (!isDownloadingUpdate) showUpdateDialog = false },
             containerColor = AuroraColors.Bg1,
             title = { Text("Pembaruan", fontWeight = FontWeight.Bold, color = AuroraColors.Ink) },
-            text = { Text(updateMsg, color = AuroraColors.Muted) },
+            text = {
+                Column {
+                    Text(updateMsg, color = AuroraColors.Muted)
+                    if (isDownloadingUpdate) {
+                        Spacer(Modifier.height(12.dp))
+                        LinearProgressIndicator(progress = { downloadProgress / 100f }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                        Text("Mengunduh... $downloadProgress%", fontSize = 12.sp, color = AuroraColors.Muted)
+                    }
+                    if (installError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(installError ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
             confirmButton = {
                 if (hasNewVersion && downloadUrl.isNotBlank()) {
-                    TextButton(onClick = {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                        showUpdateDialog = false
-                    }) { Text("Unduh") }
-                } else TextButton(onClick = { showUpdateDialog = false }) { Text("OK") }
+                    TextButton(
+                        onClick = { startDownloadInstall(downloadUrl) },
+                        enabled = !isDownloadingUpdate
+                    ) {
+                        Text(
+                            when {
+                                downloadedApk?.exists() == true -> "Install Update"
+                                downloadUrl.contains(".apk", ignoreCase = true) -> "Download & Install"
+                                else -> "Buka Halaman Update"
+                            }
+                        )
+                    }
+                } else {
+                    TextButton(onClick = { showUpdateDialog = false }) { Text("OK") }
+                }
             },
-            dismissButton = { if (hasNewVersion && downloadUrl.isNotBlank()) TextButton(onClick = { showUpdateDialog = false }) { Text("Nanti") } }
+            dismissButton = {
+                if (!isDownloadingUpdate) {
+                    TextButton(onClick = { showUpdateDialog = false }) { Text("Tutup") }
+                }
+            }
         )
     }
 }
@@ -614,7 +696,7 @@ private fun BlockedUsersScreen(
     onBack: () -> Unit,
     onUnblock: (String) -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali") }
             Text("Teman diblokir", fontWeight = FontWeight.Bold, fontSize = 18.sp)

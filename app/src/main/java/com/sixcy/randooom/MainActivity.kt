@@ -399,6 +399,17 @@ class MainActivity : AppCompatActivity() {
                                     viewModel.markGroupMessagesAsRead(groupId)
                                 }
 
+                                DisposableEffect(groupId) {
+                                    ChatNotifications.activeChatType = "group"
+                                    ChatNotifications.activeChatId = groupId
+                                    onDispose {
+                                        if (ChatNotifications.activeChatType == "group" && ChatNotifications.activeChatId == groupId) {
+                                            ChatNotifications.activeChatType = null
+                                            ChatNotifications.activeChatId = null
+                                        }
+                                    }
+                                }
+
                                 val activeGroupCall = groupCall?.takeIf { it.groupId == groupId }
                                 val isGroupAdmin = group?.isAdmin(currentUser?.id.orEmpty()) == true
                                 val memberNames = group?.memberIds?.map { id -> peers.firstOrNull { it.id == id }?.fullName ?: id } ?: emptyList()
@@ -507,7 +518,13 @@ class MainActivity : AppCompatActivity() {
                                 }
 
                                 DisposableEffect(friendId) {
+                                    ChatNotifications.activeChatType = "private"
+                                    ChatNotifications.activeChatId = friendId
                                     onDispose {
+                                        if (ChatNotifications.activeChatType == "private" && ChatNotifications.activeChatId == friendId) {
+                                            ChatNotifications.activeChatType = null
+                                            ChatNotifications.activeChatId = null
+                                        }
                                         viewModel.sendTypingStatus(friendId, false)
                                     }
                                 }

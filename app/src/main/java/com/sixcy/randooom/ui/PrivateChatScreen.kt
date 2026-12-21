@@ -1,4 +1,4 @@
-package com.sixcy.randooom.ui
+﻿package com.sixcy.randooom.ui
 
 import android.Manifest
 import android.content.ContentValues
@@ -92,12 +92,16 @@ fun PrivateChatScreen(
     var showMediaPicker by remember { mutableStateOf(false) }
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraIsVideo by remember { mutableStateOf(false) }
+    var cameraPermissionRetryTick by remember { mutableStateOf(0) }
     var fullScreenImageBase64 by remember { mutableStateOf<String?>(null) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
-        if (!isGranted) {
+        if (isGranted) {
+            cameraPermissionRetryTick++
+        } else {
             Toast.makeText(context, "Izin kamera diperlukan.", Toast.LENGTH_SHORT).show()
         }
     }
@@ -185,19 +189,30 @@ fun PrivateChatScreen(
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasPerm) {
+            pendingCameraIsVideo = isVideo
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             return
         }
-        val suffix = if (isVideo) ".mp4" else ".jpg"
-        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
-        val file = File(dir, "capture_${System.currentTimeMillis()}$suffix")
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        if (isVideo) {
-            pendingVideoUri = uri
-            recordVideoLauncher.launch(uri)
-        } else {
-            pendingPhotoUri = uri
-            takePhotoLauncher.launch(uri)
+        try {
+            val suffix = if (isVideo) ".mp4" else ".jpg"
+            val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = File(dir, "capture_${System.currentTimeMillis()}$suffix")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            if (isVideo) {
+                pendingVideoUri = uri
+                recordVideoLauncher.launch(uri)
+            } else {
+                pendingPhotoUri = uri
+                takePhotoLauncher.launch(uri)
+            }
+        } catch (e: Exception) {
+            Toast.makeText(context, "Tidak dapat membuka kamera: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(cameraPermissionRetryTick) {
+        if (cameraPermissionRetryTick > 0) {
+            launchCamera(pendingCameraIsVideo)
         }
     }
 
@@ -256,6 +271,10 @@ fun PrivateChatScreen(
 
     var showClearDialog by remember { mutableStateOf(false) }
     var showBlockDialog by remember { mutableStateOf(false) }
+    var playingVideoUri by remember { mutableStateOf<Uri?>(null) }
+    playingVideoUri?.let { uri ->
+        VideoPlayerDialog(uri = uri, onDismiss = { playingVideoUri = null })
+    }
     if (showBlockDialog) {
         AlertDialog(
             onDismissRequest = { showBlockDialog = false },
@@ -310,16 +329,14 @@ fun PrivateChatScreen(
                             )
                             Text(
                                 text = when {
-                                    isTyping -> "✍️ Sedang mengetik..."
-                                    isDirectP2pConnected -> "Terhubung P2P • @${friend.username} • \"${friend.statusMessage}\""
-                                    friend.isOnline -> "Online (menghubungkan P2P...) • @${friend.username}"
+                                    isTyping -> "Sedang mengetik..."
+                                    isDirectP2pConnected -> "Online • @${friend.username} • \"${friend.statusMessage}\""
                                     else -> "Offline • @${friend.username} • \"${friend.statusMessage}\""
                                 },
                                 fontSize = 10.sp,
                                 color = when {
                                     isTyping -> Color(0xFFFF9800)
                                     isDirectP2pConnected -> Color(0xFF4CAF50)
-                                    friend.isOnline -> Color(0xFF2196F3)
                                     else -> AuroraColors.HeaderInk.copy(alpha = 0.8f)
                                 }
                             )
@@ -471,7 +488,7 @@ fun PrivateChatScreen(
                                                 contentScale = ContentScale.Crop
                                             )
                                         } else {
-                                            Text("🖼️ Gambar", fontSize = 13.sp)
+                                            Text("ðŸ–¼ï¸ Gambar", fontSize = 13.sp)
                                         }
                                         Text(
                                             text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
@@ -498,11 +515,7 @@ fun PrivateChatScreen(
                                                     } else {
                                                         Uri.parse(msg.content)
                                                     }
-                                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                        setDataAndType(videoUri, "video/*")
-                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                    }
-                                                    context.startActivity(intent)
+                                                    playingVideoUri = videoUri
                                                 }.onFailure {
                                                     Toast.makeText(context, "Tidak dapat memutar video.", Toast.LENGTH_SHORT).show()
                                                 }
@@ -511,7 +524,7 @@ fun PrivateChatScreen(
                                         )
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
-                                        Text("📹 Video (ketuk untuk buka)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        Text("ðŸ“¹ Video (ketuk untuk buka)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                         Text(
                                             text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
                                             fontSize = 10.sp,
@@ -611,7 +624,7 @@ fun PrivateChatScreen(
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("👍", "❤️", "😂", "🔥", "😮").forEach { emoji ->
+                                listOf("ðŸ‘", "â¤ï¸", "ðŸ˜‚", "ðŸ”¥", "ðŸ˜®").forEach { emoji ->
                                     TextButton(onClick = {
                                         onSendReaction(actionMsg.id, emoji)
                                         selectedMessage = null

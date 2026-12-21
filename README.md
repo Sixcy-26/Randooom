@@ -33,6 +33,15 @@
 - **Backup & Restore Chat:** Simpan dan pulihkan riwayat chat ke/dari file JSON.
 - **Update Wajib:** Cek update saat app dibuka; jika ada versi baru user diarahkan update (download & install APK dari screen update).
 
+## Pembaruan v2.1.3
+
+- **Video player in-app:** video yang dikirim di chat pribadi/grup bisa diputar langsung di aplikasi.
+- **Tab Permintaan Teman:** tab Permintaan selalu tampil di halaman Teman.
+- **Indikator online Nostr:** status online user hanya tampil saat benar-benar terkoneksi lewat Nostr.
+- **Fix crash kamera:** perbaiki crash saat ambil foto/video dari kamera untuk dikirim (path FileProvider + penanganan launch kamera lebih aman).
+- **Notifikasi saat buka chat:** notifikasi tray disembunyikan untuk kategori chat yang sedang dibuka (global/pribadi/grup), kategori lain tetap muncul.
+- **Update in-app dari Pengaturan:** cek Versi aplikasi bisa langsung download & install APK update lewat aplikasi.
+
 ## Pembaruan v2.1.2
 
 - **Notifikasi per kategori:** ganti pengaturan per-chat menjadi kategori **Chat pribadi, Chat grup, Chat global, CUY!!, Telepon, Video call** (silent/getar/ganti nada).

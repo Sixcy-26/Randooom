@@ -45,10 +45,7 @@ fun FriendsScreen(
     var tab by remember { mutableIntStateOf(0) } // 0=Chat,1=Permintaan
     var showArchived by remember { mutableStateOf(false) }
     val hasRequests = friendRequests.isNotEmpty()
-    LaunchedEffect(hasRequests) {
-        if (!hasRequests) tab = 0
-    }
-    val tabs = if (hasRequests) listOf("Chat", "Permintaan (${friendRequests.size})") else listOf("Chat")
+    val tabs = listOf("Chat", "Permintaan" + if (hasRequests) " (${friendRequests.size})" else "")
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text("Teman", fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -122,14 +119,10 @@ fun FriendsScreen(
                                     Text("@${friend.username}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                     Text(last, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (isP2pConnected) Color(0xFF4CAF50) else if (friend.isOnline) Color(0xFF2196F3) else Color.Gray))
+                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (isP2pConnected) Color(0xFF4CAF50) else Color.Gray))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            when {
-                                                isP2pConnected -> "Online P2P"
-                                                friend.isOnline -> "Online"
-                                                else -> "Offline"
-                                            },
+                                            if (isP2pConnected) "Online" else "Offline",
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.primary
                                         )

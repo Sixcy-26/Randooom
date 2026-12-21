@@ -352,7 +352,7 @@ fun AuthScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Versi 2.1.2 • Randooom P2P",
+                text = "Versi 2.1.3 • Randooom P2P",
                 fontSize = 11.sp,
                 color = AuroraColors.Faint
             )
@@ -862,5 +862,6 @@ private fun AuroraGradientPillButton(
         }
     }
 }
+
 
 

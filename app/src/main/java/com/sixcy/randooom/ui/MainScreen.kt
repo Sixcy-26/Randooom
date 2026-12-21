@@ -283,6 +283,25 @@ fun MainScreen(
         }
     }
 
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 2) {
+            com.sixcy.randooom.notif.ChatNotifications.activeChatType = "global"
+            com.sixcy.randooom.notif.ChatNotifications.activeChatId = com.sixcy.randooom.peer.PeerMessage.GLOBAL_GROUP_ID
+        } else if (com.sixcy.randooom.notif.ChatNotifications.activeChatType == "global") {
+            com.sixcy.randooom.notif.ChatNotifications.activeChatType = null
+            com.sixcy.randooom.notif.ChatNotifications.activeChatId = null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (com.sixcy.randooom.notif.ChatNotifications.activeChatType == "global") {
+                com.sixcy.randooom.notif.ChatNotifications.activeChatType = null
+                com.sixcy.randooom.notif.ChatNotifications.activeChatId = null
+            }
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {

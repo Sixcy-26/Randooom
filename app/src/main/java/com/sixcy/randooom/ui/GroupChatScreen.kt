@@ -104,13 +104,17 @@ fun GroupChatScreen(
     var showMediaPicker by remember { mutableStateOf(false) }
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraIsVideo by remember { mutableStateOf(false) }
+    var cameraPermissionRetryTick by remember { mutableStateOf(0) }
     var fullScreenImageBase64 by remember { mutableStateOf<String?>(null) }
     var mediaError by remember { mutableStateOf("") }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
-        if (!isGranted) {
+        if (isGranted) {
+            cameraPermissionRetryTick++
+        } else {
             Toast.makeText(context, "Izin kamera diperlukan.", Toast.LENGTH_SHORT).show()
         }
     }
@@ -184,20 +188,32 @@ fun GroupChatScreen(
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasPerm) {
+            pendingCameraIsVideo = isVideo
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             return
         }
-        val file = File(
-            context.cacheDir,
-            if (isVideo) "vid_${System.currentTimeMillis()}.mp4" else "img_${System.currentTimeMillis()}.jpg"
-        )
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        if (isVideo) {
-            pendingVideoUri = uri
-            recordVideoLauncher.launch(uri)
-        } else {
-            pendingPhotoUri = uri
-            takePhotoLauncher.launch(uri)
+        try {
+            val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = File(
+                dir,
+                if (isVideo) "vid_${System.currentTimeMillis()}.mp4" else "img_${System.currentTimeMillis()}.jpg"
+            )
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            if (isVideo) {
+                pendingVideoUri = uri
+                recordVideoLauncher.launch(uri)
+            } else {
+                pendingPhotoUri = uri
+                takePhotoLauncher.launch(uri)
+            }
+        } catch (e: Exception) {
+            Toast.makeText(context, "Tidak dapat membuka kamera: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(cameraPermissionRetryTick) {
+        if (cameraPermissionRetryTick > 0) {
+            launchCamera(pendingCameraIsVideo)
         }
     }
 
@@ -251,6 +267,7 @@ fun GroupChatScreen(
 
     var showClearDialog by remember { mutableStateOf(false) }
     var showGroupInfoDialog by remember { mutableStateOf(false) }
+    var playingVideoUri by remember { mutableStateOf<Uri?>(null) }
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
@@ -315,6 +332,10 @@ fun GroupChatScreen(
                 TextButton(onClick = { showGroupInfoDialog = false }) { Text("Tutup") }
             }
         )
+    }
+
+    playingVideoUri?.let { uri ->
+        VideoPlayerDialog(uri = uri, onDismiss = { playingVideoUri = null })
     }
 
     Column(
@@ -527,15 +548,8 @@ fun GroupChatScreen(
                                     modifier = Modifier
                                         .widthIn(max = 260.dp)
                                         .clickable {
-                                            runCatching {
-                                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(Uri.parse(msg.content), "video/*")
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(intent)
-                                            }.onFailure {
-                                                Toast.makeText(context, "Tidak ada pemutar video.", Toast.LENGTH_SHORT).show()
-                                            }
+                                            runCatching { playingVideoUri = Uri.parse(msg.content) }
+                                                .onFailure { Toast.makeText(context, "Video tidak bisa dibuka.", Toast.LENGTH_SHORT).show() }
                                         }
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp)) {

@@ -188,7 +188,7 @@ fun UpdateGateScreen(
     }
 }
 
-private fun downloadApk(context: Context, url: String, onProgress: (Int) -> Unit): File {
+internal fun downloadApk(context: Context, url: String, onProgress: (Int) -> Unit): File {
     val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
     val outFile = File(updatesDir, "randooom-update.apk")
     val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -216,4 +216,21 @@ private fun downloadApk(context: Context, url: String, onProgress: (Int) -> Unit
         conn.disconnect()
     }
     return outFile
+}
+
+internal fun installDownloadedApk(context: Context, file: File): String? {
+    val canInstall = context.packageManager.canRequestPackageInstalls()
+    if (!canInstall) {
+        val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return "Izinkan instal dari sumber ini, lalu tekan Install lagi."
+    }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/vnd.android.package-archive")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(intent)
+    return null
 }

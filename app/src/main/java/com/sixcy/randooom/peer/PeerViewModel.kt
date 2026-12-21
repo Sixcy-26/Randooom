@@ -2015,7 +2015,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val title = if (isGroup) (groupName ?: "Randooom") else msg.senderName
         val isPing = msg.type == "ping" || msg.content == "CUY!!"
         val type = notifType ?: if (isGroup) "group" else "private"
-        if (isPing && com.sixcy.randooom.notif.ChatNotifications.isAppInForeground) {
+        if (isPing && com.sixcy.randooom.notif.ChatNotifications.isAppInForeground &&
+            com.sixcy.randooom.notif.ChatNotifications.activeChatType != type
+        ) {
             if (!com.sixcy.randooom.notif.ChatNotifications.isMuted(getApplication(), type) &&
                 com.sixcy.randooom.notif.ChatNotifications.isVibrationEnabled(getApplication(), type)
             ) {
