@@ -16,25 +16,22 @@
 
 ## Tentang Randooom
 
-**Randooom** adalah aplikasi chat Android berbasis **Kotlin + Jetpack Compose (Material 3)** dengan kombinasi **Firebase** (Auth/Firestore) dan mesin **P2P** (WebView/PeerJS) untuk fitur chat privat/call. Aplikasi ini mendukung obrolan global, grup, chat privat, notifikasi pesan, backup/restore chat, serta pengecekan update aplikasi dari GitHub Releases.
+**Randooom** adalah aplikasi chat Android berbasis **Kotlin + Jetpack Compose (Material 3)**. Transport chat/signaling menggunakan **Nostr (WebSocket relay) native** dan **WebRTC native** (GetStream) untuk panggilan, dengan **Firebase** untuk autentikasi, profil/presence, dan metadata grup.
 
 ## Fitur Utama
 
 - **Global Chat (Randooom):** Obrolan global untuk semua pengguna.
 - **Group Chat:** Buat grup, undang anggota, dan kirim pesan/reaction/media/ping di grup.
-- **Private Chat (P2P):** Chat privat antar pengguna dengan koneksi P2P (PeerJS via WebView engine).
-- **Hybrid P2P + Firebase (Chat Lebih Lancar):** Pesan dikirim via P2P untuk respons cepat, dengan fallback/sync Firebase (global, grup, privat) saat koneksi P2P belum siap/terputus.
-- **Enkripsi End-to-End (E2E) Pesan:** Konten pesan (termasuk isi balasan) dienkripsi pada payload pesan sebelum dikirim/diproses, lalu didekripsi di sisi penerima.
-- **Panggilan (Call):** Dukungan panggilan suara/video melalui engine P2P dengan timeout panggilan keluar, validasi panggilan masuk, dan fallback otomatis ke audio-only jika izin kamera ditolak.
+- **Private Chat:** Chat privat antar pengguna (transport Nostr).
+- **Panggilan (Call):** Panggilan suara/video via WebRTC native dengan signaling Nostr (self-managed Android Telecom).
+- **Nostr + WebRTC Native:** Koneksi relay Nostr native + WebRTC native (tanpa WebView P2P engine).
 - **Autentikasi:** Login/register email & password (Firebase Auth) dan Google Sign-In (Credential Manager + Google ID).
 - **Profil Pengguna:** Ubah nama, status, dan foto profil (crop/kompres).
-- **Keamanan Biometrik (App Lock):** Opsi kunci aplikasi dengan biometrik/pin perangkat. Saat aktif, sebelum autentikasi berhasil aplikasi hanya menampilkan layar logo (menu utama tidak bisa diakses).
-- **Notifikasi & Getar:** Pengaturan getar independen, nada dering khusus, dan opsi silent/mute untuk setiap tipe notifikasi (Chat Pribadi, Chat Grup, Pesan Randooom, Panggilan Masuk).
-- **Getar Ritmik "CUY!!" (BBM Style):** Getaran khusus yang berritme saat menerima pesan *Ping* ("CUY!!").
-- **Foreground Service Keep-Alive:** Service foreground untuk menjaga notifikasi/chat tetap aktif.
+- **Keamanan Biometrik (App Lock):** Opsi kunci aplikasi dengan biometrik/pin perangkat.
+- **Notifikasi:** Notifikasi pesan/panggilan, pengaturan global, dan pengaturan per chat (silent/getar/nada dering).
+- **Keep-Alive:** Foreground service agar notifikasi/jaringan tetap aktif, termasuk restart setelah task di-swipe dan auto-start setelah boot (tergantung izin battery optimization device).
 - **Backup & Restore Chat:** Simpan dan pulihkan riwayat chat ke/dari file JSON.
-- **Auto Cek Update + Notifikasi:** Aplikasi mengecek update dari GitHub Releases (saat dibuka/kembali ke foreground dan berkala saat service aktif), lalu menampilkan notifikasi jika ada versi baru.
-- **Cek Update Manual:** Tombol cek update di halaman Pengaturan.
+- **Update Wajib:** Cek update saat app dibuka; jika ada versi baru user diarahkan update (download & install APK dari screen update).
 
 ## Pembaruan v2.1.0
 
