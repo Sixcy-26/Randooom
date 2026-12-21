@@ -139,7 +139,7 @@ fun MembersScreen(
                         if (selected.isFriend) {
                             onOpenPrivateChat(selected)
                         } else {
-                            onAddFriend(selected.id)
+                            onAddFriend(selected.username.ifBlank { selected.id })
                         }
                     },
                     shape = RoundedCornerShape(10.dp)

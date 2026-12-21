@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -91,6 +92,7 @@ fun PrivateChatScreen(
     var showMediaPicker by remember { mutableStateOf(false) }
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var fullScreenImageBase64 by remember { mutableStateOf<String?>(null) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -128,7 +130,16 @@ fun PrivateChatScreen(
     ) { success ->
         val uri = pendingVideoUri
         if (success && uri != null) {
-            onSendAttachment("video", uri.toString())
+            try {
+                val input = context.contentResolver.openInputStream(uri)
+                val bytes = input?.use { it.readBytes() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    onSendAttachment("video", "data:video/mp4;base64,$base64")
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "Gagal mengirim video: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -153,7 +164,12 @@ fun PrivateChatScreen(
                         }
                     }
                 } else if (type.startsWith("video/")) {
-                    onSendAttachment("video", uri.toString())
+                    val input = context.contentResolver.openInputStream(uri)
+                    val bytes = input?.use { it.readBytes() }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        onSendAttachment("video", "data:video/mp4;base64,$base64")
+                    }
                 } else {
                     Toast.makeText(context, "Pilih foto atau video.", Toast.LENGTH_SHORT).show()
                 }
@@ -439,7 +455,9 @@ fun PrivateChatScreen(
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.widthIn(max = 260.dp)
+                                    modifier = Modifier
+                                        .widthIn(max = 260.dp)
+                                        .clickable { fullScreenImageBase64 = msg.content }
                                 ) {
                                     Column(modifier = Modifier.padding(6.dp)) {
                                         if (bitmap != null) {
@@ -472,13 +490,21 @@ fun PrivateChatScreen(
                                         .combinedClickable(
                                             onClick = {
                                                 runCatching {
+                                                    val videoUri = if (msg.content.startsWith("data:video")) {
+                                                        val bytes = Base64.decode(msg.content.substringAfter(","), Base64.DEFAULT)
+                                                        val tmpFile = File(context.cacheDir, "vid_${msg.id}.mp4")
+                                                        tmpFile.writeBytes(bytes)
+                                                        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tmpFile)
+                                                    } else {
+                                                        Uri.parse(msg.content)
+                                                    }
                                                     val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                        setDataAndType(Uri.parse(msg.content), "video/*")
+                                                        setDataAndType(videoUri, "video/*")
                                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                     }
                                                     context.startActivity(intent)
                                                 }.onFailure {
-                                                    Toast.makeText(context, "Tidak ada pemutar video.", Toast.LENGTH_SHORT).show()
+                                                    Toast.makeText(context, "Tidak dapat memutar video.", Toast.LENGTH_SHORT).show()
                                                 }
                                             },
                                             onLongClick = { selectedMessage = msg }
@@ -733,6 +759,17 @@ fun PrivateChatScreen(
                     }
                 }
             }
+        }
+
+        if (fullScreenImageBase64 != null) {
+            FullScreenImageViewer(
+                imageBase64 = fullScreenImageBase64!!,
+                onDismiss = { fullScreenImageBase64 = null },
+                onSave = {
+                    val msg = selectedMessage ?: PeerMessage(type = "image", content = fullScreenImageBase64!!, senderId = "", senderName = "")
+                    saveImageMessage(msg)
+                }
+            )
         }
     }
 }

@@ -109,6 +109,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private var cachedRemoteUsers: List<PeerUser> = emptyList()
     private var cachedFriendIds: Set<String> = emptySet()
+    private var isFirstFriendRequestSync = true
 
     private val _currentUser = MutableStateFlow<PeerUser?>(null)
     val currentUser: StateFlow<PeerUser?> = _currentUser.asStateFlow()
@@ -657,7 +658,18 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     val reqs = parseFriendIds(snapshot.get("friendRequests"))
                     cachedFriendIds = friends
                     saveFriendsCache(cleanUsername, friends)
-                    _friendRequests.value = reqs.toList()
+
+                    val newReqs = reqs.toList()
+                    val oldReqs = _friendRequests.value
+                    if (!isFirstFriendRequestSync) {
+                        val addedReqs = newReqs.filter { !oldReqs.contains(it) }
+                        addedReqs.forEach { requester ->
+                            com.sixcy.randooom.notif.ChatNotifications.showFriendRequestNotification(getApplication(), requester)
+                        }
+                    } else {
+                        isFirstFriendRequestSync = false
+                    }
+                    _friendRequests.value = newReqs
 
                     val updatedUser = PeerUser(
                         id = cleanUsername,

@@ -104,6 +104,7 @@ fun GroupChatScreen(
     var showMediaPicker by remember { mutableStateOf(false) }
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var fullScreenImageBase64 by remember { mutableStateOf<String?>(null) }
     var mediaError by remember { mutableStateOf("") }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -486,7 +487,9 @@ fun GroupChatScreen(
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.widthIn(max = 260.dp)
+                                    modifier = Modifier
+                                        .widthIn(max = 260.dp)
+                                        .clickable { fullScreenImageBase64 = msg.content }
                                 ) {
                                     Column(modifier = Modifier.padding(6.dp)) {
                                         Text(
@@ -849,6 +852,17 @@ fun GroupChatScreen(
                     )
                 }
             }
+        }
+
+        if (fullScreenImageBase64 != null) {
+            FullScreenImageViewer(
+                imageBase64 = fullScreenImageBase64!!,
+                onDismiss = { fullScreenImageBase64 = null },
+                onSave = {
+                    val msg = selectedMessage ?: PeerMessage(type = "image", content = fullScreenImageBase64!!, senderId = "", senderName = "")
+                    saveImageMessage(msg)
+                }
+            )
         }
     }
 }

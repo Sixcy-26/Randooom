@@ -269,9 +269,10 @@ fun MainScreen(
     archivedPrivateChatIds: Set<String> = emptySet(),
     onArchivePrivateChat: (String) -> Unit = {},
     onUnarchivePrivateChat: (String) -> Unit = {},
-    onDeletePrivateChat: (String) -> Unit = {}
+    onDeletePrivateChat: (String) -> Unit = {},
+    initialTab: Int = 2
 ) {
-    var selectedTab by remember { mutableIntStateOf(2) }
+    var selectedTab by remember { mutableIntStateOf(initialTab) }
     val friends = peers.filter { it.isFriend }
     val snackbarHostState = remember { SnackbarHostState() }
 

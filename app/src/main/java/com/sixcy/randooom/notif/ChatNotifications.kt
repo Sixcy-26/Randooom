@@ -28,9 +28,11 @@ import com.sixcy.randooom.R
 object ChatNotifications {
     const val CHANNEL_SERVICE = "randooom_service"
     const val CHANNEL_UPDATES = "randooom_updates"
+    const val CHANNEL_FRIEND_REQUESTS = "randooom_friend_requests"
     const val SERVICE_NOTIF_ID = 1001
     const val UPDATE_NOTIF_ID = 2001
     const val CALL_NOTIF_ID = 3001
+    const val FRIEND_REQUEST_NOTIF_ID = 4001
     private const val PREFS = "randooom_notif_prefs"
     private const val KEY_MUTE_PRIVATE = "mute_private"
     private const val KEY_MUTE_GROUP = "mute_group"
@@ -325,6 +327,16 @@ object ChatNotifications {
             }
             nm.createNotificationChannel(calls)
         }
+
+        val friendRequestsChannel = NotificationChannel(
+            CHANNEL_FRIEND_REQUESTS,
+            "Permintaan Pertemanan",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Notifikasi saat ada permintaan pertemanan baru"
+            enableVibration(true)
+        }
+        nm.createNotificationChannel(friendRequestsChannel)
     }
 
     fun canPost(context: Context): Boolean {
@@ -595,5 +607,42 @@ object ChatNotifications {
         } catch (_: SecurityException) {
             // permission denied
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun showFriendRequestNotification(
+        context: Context,
+        senderUsername: String
+    ) {
+        ensureChannels(context)
+        if (!canPost(context)) return
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("nav_tab", 1)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            FRIEND_REQUEST_NOTIF_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = "Permintaan Pertemanan Baru"
+        val body = "@$senderUsername ingin berteman dengan Anda."
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_FRIEND_REQUESTS)
+            .setSmallIcon(R.drawable.app_logo)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+
+        try {
+            NotificationManagerCompat.from(context).notify(FRIEND_REQUEST_NOTIF_ID + senderUsername.hashCode(), builder.build())
+        } catch (_: SecurityException) {}
     }
 }

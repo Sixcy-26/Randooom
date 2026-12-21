@@ -49,8 +49,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -316,6 +317,8 @@ class MainActivity : AppCompatActivity() {
                             }
 
                             composable("main") {
+                                val activity = LocalContext.current as? android.app.Activity
+                                val initialTab = activity?.intent?.getIntExtra("nav_tab", 2) ?: 2
                                 MainScreen(
                                     currentUser = currentUser,
                                     groupMessages = groupMessages,
@@ -324,6 +327,7 @@ class MainActivity : AppCompatActivity() {
                                     peers = peers,
                                     privateMessages = privateMessagesMap,
                                     friendRequests = friendRequests,
+                                    initialTab = initialTab,
                                     onAcceptRequest = { senderId -> viewModel.acceptFriendRequest(senderId) { _, _ -> } },
                                     onRejectRequest = { senderId -> viewModel.rejectFriendRequest(senderId) { _, _ -> } },
                                     isOnlineConnected = isOnlineConnected,
