@@ -38,12 +38,15 @@
 
 ## Pembaruan v2.1.0
 
-- Migrasi transport chat ke **Nostr native** (WebSocket relay) + signaling/call **WebRTC native** (GetStream).
-- Dukungan Firebase untuk chat dimatikan (Firebase tetap untuk auth/profil/presence/metadata grup).
-- Penambahan Android Telecom (self-managed call), foreground keep-alive, dan pengaturan optimasi baterai.
-- Settings dirapikan (sub-screen per kategori) + pengaturan notifikasi per chat (silent/getar/nada).
-- Perbaikan badge chat pribadi tidak hilang setelah chat dibuka.
-- Optimasi RAM/CPU (cleanup WebRTC resources, capture lebih ringan, throttle koneksi Nostr).
+- **Migrasi transport chat ke Nostr native** (WebSocket relay) + **signaling/call WebRTC native** (GetStream).
+- **Firebase chat dimatikan** (Firebase tetap dipakai untuk auth/profil/presence/metadata grup).
+- **Layar cek update wajib** saat app dibuka: jika ada versi baru, user harus update dulu. Download APK dan install langsung dari screen update (fallback ke halaman release jika asset APK belum ada).
+- **Android Telecom** (self-managed call) untuk panggilan.
+- **Keep-alive lebih kuat**: foreground service + restart saat task di-swipe + auto-start setelah boot + shortcut ke pengaturan optimasi baterai.
+- **Settings dirapikan** (sub-screen per kategori) + pengaturan notifikasi **per chat** (silent/getar/nada).
+- **UI/Status**: indikator header jadi Online/Offline (Nostr+WebRTC) + jumlah user online; status teman “Online P2P” saat terkoneksi.
+- **Perbaikan**: badge chat pribadi tidak hilang setelah chat dibuka.
+- **Optimasi RAM/CPU**: cleanup resource WebRTC saat call selesai, capture video lebih ringan (640x480@24), dan throttle/reduce beban koneksi Nostr.
 ## Pembaruan v2.0.7
 
 - **Pilihan Tema Aplikasi:** Tambah pengaturan tema di menu Pengaturan (Mods Solid default, Aurora Cyberpunk, Midnight Solid) dengan preferensi tema yang tersimpan dan langsung diterapkan.
