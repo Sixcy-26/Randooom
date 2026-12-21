@@ -28,10 +28,11 @@
 - **Autentikasi:** Login/register email & password (Firebase Auth) dan Google Sign-In (Credential Manager + Google ID).
 - **Profil Pengguna:** Ubah nama, status, dan foto profil (crop/kompres).
 - **Keamanan Biometrik (App Lock):** Opsi kunci aplikasi dengan biometrik/pin perangkat.
-- **Notifikasi:** Notifikasi pesan/panggilan dengan pengaturan per kategori (chat pribadi, grup, global, CUY!!, telepon, video call: silent/getar/nada dering).
+- **Video Player In-App:** Video yang dikirim di chat bisa diputar langsung di dalam aplikasi.
+- **Notifikasi:** Notifikasi pesan/panggilan dengan pengaturan per kategori (chat pribadi, grup, global, CUY!!, telepon, video call: silent/getar/nada dering). Saat sedang membuka chat kategori tertentu, notifikasi tray kategori itu disembunyikan.
 - **Keep-Alive:** Foreground service agar notifikasi/jaringan tetap aktif, termasuk restart setelah task di-swipe dan auto-start setelah boot (tergantung izin battery optimization device).
 - **Backup & Restore Chat:** Simpan dan pulihkan riwayat chat ke/dari file JSON.
-- **Update Wajib:** Cek update saat app dibuka; jika ada versi baru user diarahkan update (download & install APK dari screen update).
+- **Update Wajib:** Cek update saat app dibuka; jika ada versi baru user diarahkan update (download & install APK dari screen update). Cek versi di Pengaturan juga bisa langsung download & install update lewat aplikasi.
 
 ## Pembaruan v2.1.3
 
