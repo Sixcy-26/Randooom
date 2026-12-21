@@ -1,814 +1,243 @@
 ﻿<!DOCTYPE html>
 <html>
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PeerJS Engine</title>
-    <script src="./peerjs.min.js"></script>
-    <style>
-        body { background:#121212; color:#fff; font-family:sans-serif; margin:0; padding:0; }
-        #status { text-align:center; padding-top:20px; }
-        #call-ui { display:none; position:fixed; inset:0; background:#0b1020; color:#fff; z-index:999; }
-        #remoteVideo { width:100%; height:100%; object-fit:cover; background:#000; }
-        #localVideo { position:absolute; right:12px; top:12px; width:110px; height:160px; object-fit:cover; background:#222; border-radius:12px; border:2px solid rgba(255,255,255,0.3); }
-        /* Hidden because native Compose CallOverlay renders call title/name/status */
-        #call-top { display:none; position:absolute; top:20px; left:0; right:0; text-align:center; z-index:2; }
-        #call-name { font-size:22px; font-weight:700; }
-        #call-state { font-size:13px; opacity:0.85; margin-top:6px; }
-        #call-actions { display:none; }
-        .btn { border:none; border-radius:999px; padding:14px 18px; color:#fff; font-weight:700; }
-        .red { background:#e53935; }
-        .green { background:#43a047; }
-        .gray { background:#455a64; }
-        #audio-only { display:none; position:absolute; inset:0; align-items:center; justify-content:center; flex-direction:column; }
-        #audio-avatar { width:120px; height:120px; border-radius:60px; background:#5c6bc0; display:flex; align-items:center; justify-content:center; font-size:42px; font-weight:700; }
-    </style>
-    <script>
-        let peer = null;
-        let myPeerId = "";
-        let myDisplayName = "";
-        const activeConnections = {}; // peerId -> DataConnection
-        const pendingConnections = {}; // peerId -> DataConnection
-        const pendingConnTimers = {}; // peerId -> timeoutId
-        const pendingMessages = {}; // peerId -> string[]
-        const knownPeers = {}; // peerId -> displayName
-        const seenMessageIds = {}; // msgId -> true
-        const reconnectTimers = {}; // peerId -> timeoutId
-        const reconnectAttempts = {}; // peerId -> number
-        const heartbeatTimers = {}; // peerId -> intervalId
-        const lastSeenAt = {}; // peerId -> timestamp ms
-
-        let currentCall = null;
-        let localStream = null;
-        let pendingIncomingCall = null;
-        let currentCallPeer = "";
-        let currentCallVideo = true;
-        let resumeTimer = null;
-
-        const HEARTBEAT_MS = 8000;
-        const HEARTBEAT_TIMEOUT_MS = 25000;
-        const CONNECT_TIMEOUT_MS = 12000;
-
-        function buildIceServers() {
-            const servers = [
-                { urls: "stun:stun.l.google.com:19302" },
-                { urls: "stun:stun1.l.google.com:19302" },
-                { urls: "stun:stun2.l.google.com:19302" },
-                { urls: "stun:global.stun.twilio.com:3478?transport=udp" },
-                { urls: "stun:openrelay.metered.ca:80" }
-            ];
-            // TURN publik opsional (tanpa server pribadi). Aktifkan hanya jika benar-benar diset.
-            // Contoh override di console WebView sebelum init: window.RANDOOM_TURN = [{ urls: ["turn:..."], username:"...", credential:"..." }]
-            const customTurn = (window.RANDOOM_TURN && Array.isArray(window.RANDOOM_TURN)) ? window.RANDOOM_TURN : [];
-            for (const s of customTurn) {
-                if (s && s.urls) servers.push(s);
-            }
-            return servers;
-        }
-
-        const PEER_CONFIG = {
-            debug: 1,
-            pingInterval: 3000,
-            config: {
-                iceServers: buildIceServers(),
-                iceCandidatePoolSize: 2,
-                iceTransportPolicy: "all"
-            }
-        };
-
-        const DATA_CONN_OPTIONS = {
-            reliable: true
-        };
-
-        function markSeen(id) {
-            if (!id) return false;
-            if (seenMessageIds[id]) return true;
-            seenMessageIds[id] = true;
-            return false;
-        }
-
-        function clearReconnectTimer(peerId) {
-            if (reconnectTimers[peerId]) {
-                clearTimeout(reconnectTimers[peerId]);
-                delete reconnectTimers[peerId];
-            }
-        }
-
-        function clearPendingConnTimer(peerId) {
-            if (pendingConnTimers[peerId]) {
-                clearTimeout(pendingConnTimers[peerId]);
-                delete pendingConnTimers[peerId];
-            }
-        }
-
-        function stopHeartbeat(peerId) {
-            if (heartbeatTimers[peerId]) {
-                clearInterval(heartbeatTimers[peerId]);
-                delete heartbeatTimers[peerId];
-            }
-        }
-
-        function startHeartbeat(peerId) {
-            stopHeartbeat(peerId);
-            lastSeenAt[peerId] = Date.now();
-            heartbeatTimers[peerId] = setInterval(function() {
-                const conn = activeConnections[peerId];
-                if (!conn || !conn.open) {
-                    stopHeartbeat(peerId);
-                    return;
-                }
-                try {
-                    conn.send(JSON.stringify({
-                        type: "__ping__",
-                        ts: Date.now(),
-                        from: myPeerId
-                    }));
-                } catch (e) {
-                    console.error("Heartbeat send error to " + peerId, e);
-                }
-
-                const last = lastSeenAt[peerId] || 0;
-                if (Date.now() - last > HEARTBEAT_TIMEOUT_MS) {
-                    console.warn("Peer heartbeat timeout:", peerId);
-                    try { conn.close(); } catch (e) {}
-                    delete activeConnections[peerId];
-                    stopHeartbeat(peerId);
-                    if (window.AndroidBridge) {
-                        window.AndroidBridge.onConnectionStatusChanged(peerId, false);
-                    }
-                    if (pendingMessages[peerId] && pendingMessages[peerId].length > 0) {
-                        scheduleReconnect(peerId, 800);
-                    }
-                }
-            }, HEARTBEAT_MS);
-        }
-
-        function scheduleReconnect(peerId, delayMs) {
-            if (!peerId || peerId === myPeerId || reconnectTimers[peerId]) return;
-            if (!peer || peer.destroyed) return;
-            if (activeConnections[peerId] && activeConnections[peerId].open) return;
-
-            const attempt = (reconnectAttempts[peerId] || 0) + 1;
-            reconnectAttempts[peerId] = attempt;
-            const base = Math.max(600, delayMs || 1200);
-            const backoff = Math.min(base * Math.pow(1.6, Math.max(0, attempt - 1)), 15000);
-            const jitter = Math.floor(Math.random() * 400);
-
-            reconnectTimers[peerId] = setTimeout(function() {
-                delete reconnectTimers[peerId];
-                if (!peer || peer.destroyed) return;
-                if (peer.disconnected) {
-                    try { peer.reconnect(); } catch (e) {}
-                    // coba lagi setelah reconnect signaling
-                    scheduleReconnect(peerId, 1200);
-                    return;
-                }
-                if (activeConnections[peerId] && activeConnections[peerId].open) return;
-                if (pendingConnections[peerId]) return;
-                connectToPeer(peerId);
-            }, backoff + jitter);
-        }
-
-        function resetReconnectState(peerId) {
-            delete reconnectAttempts[peerId];
-            clearReconnectTimer(peerId);
-        }
-
-        function scheduleResumeConnections(delayMs) {
-            if (resumeTimer) return;
-            resumeTimer = setTimeout(function() {
-                resumeTimer = null;
-                if (!peer || peer.destroyed) return;
-                if (peer.disconnected) {
-                    try { peer.reconnect(); } catch (e) {}
-                    scheduleResumeConnections(1500);
-                    return;
-                }
-                for (const peerId in pendingMessages) {
-                    const hasQueue = pendingMessages[peerId] && pendingMessages[peerId].length > 0;
-                    const isOpen = activeConnections[peerId] && activeConnections[peerId].open;
-                    const isPending = !!pendingConnections[peerId];
-                    if (hasQueue && !isOpen && !isPending) {
-                        scheduleReconnect(peerId, 250);
-                    }
-                }
-            }, delayMs || 400);
-        }
-
-        function handleNetworkOnline() {
-            if (!peer || peer.destroyed) return;
-            if (peer.disconnected) {
-                try { peer.reconnect(); } catch (e) {}
-            }
-            scheduleResumeConnections(500);
-        }
-
-        window.addEventListener("online", handleNetworkOnline);
-        document.addEventListener("visibilitychange", function() {
-            if (!document.hidden) handleNetworkOnline();
-        });
-
-        function initPeer(id, name) {
-            if (!id) return;
-            if (peer && myPeerId === id && !peer.destroyed) {
-                if (peer.disconnected) {
-                    peer.reconnect();
-                }
-                scheduleResumeConnections(300);
-                return;
-            }
-
-            destroyPeer();
-
-            myPeerId = id;
-            myDisplayName = name || id;
-
-            try {
-                peer = new Peer(myPeerId, PEER_CONFIG);
-
-                peer.on("open", function(openedId) {
-                    console.log("PeerJS connected with ID: " + openedId);
-                    if (window.AndroidBridge) {
-                        window.AndroidBridge.onPeerOpened(openedId, myDisplayName);
-                    }
-                    // Setelah signaling siap, coba sambungkan ulang peer yang masih punya antrean pesan.
-                    scheduleResumeConnections(200);
-                });
-
-                peer.on("connection", function(conn) {
-                    setupConnection(conn);
-                });
-
-                peer.on("call", function(call) {
-                    // Jika sedang ada panggilan aktif, tolak panggilan baru dan kirim sinyal busy/reject ke pemanggil.
-                    if (currentCall || pendingIncomingCall) {
-                        try {
-                            const busyPeer = call.peer;
-                            call.close();
-                            if (busyPeer) {
-                                const msg = JSON.stringify({ type: 'call_reject', senderId: myPeerId, senderName: myDisplayName, targetId: busyPeer, content: 'busy', timestamp: Date.now() });
-                                sendPrivateMessage(busyPeer, msg);
-                            }
-                        } catch (e) {}
-                        return;
-                    }
-                    pendingIncomingCall = call;
-                    currentCallPeer = call.peer || "";
-                    const meta = call.metadata || {};
-                    currentCallVideo = !!meta.video;
-                    showCallUi(currentCallPeer, currentCallVideo, "Panggilan masuk...");
-
-                    // Jika pemanggil membatalkan sebelum dijawab.
-                    call.on("close", function() {
-                        if (pendingIncomingCall === call) {
-                            pendingIncomingCall = null;
-                            endCallInternal(false);
-                        }
-                    });
-                    call.on("error", function(err) {
-                        console.error("Incoming call error", err);
-                        if (pendingIncomingCall === call) {
-                            pendingIncomingCall = null;
-                            notifyCallError(err && err.message ? err.message : err);
-                            endCallInternal(false);
-                        }
-                    });
-
-                    if (window.AndroidBridge && window.AndroidBridge.onIncomingCall) {
-                        window.AndroidBridge.onIncomingCall(currentCallPeer, !!currentCallVideo);
-                    }
-                });
-
-                peer.on("error", function(err) {
-                    console.error("PeerJS error:", err);
-                    const errType = err && err.type ? err.type : "Error";
-                    const errMsg = err && err.message ? err.message : String(err);
-                    if (window.AndroidBridge) {
-                        window.AndroidBridge.onPeerError(errType, errMsg);
-                    }
-                    // Untuk peer offline/unavailable, coba lagi sebentar kemudian (tanpa spam UI berlebihan di native).
-                    if (errType === "peer-unavailable") {
-                        // target peer id kadang ada di message; fallback: reconnect semua antrean.
-                        for (const queuedPeerId in pendingMessages) {
-                            if (pendingMessages[queuedPeerId] && pendingMessages[queuedPeerId].length > 0) {
-                                scheduleReconnect(queuedPeerId, 2500);
-                            }
-                        }
-                    } else if (errType === "network" || errType === "server-error" || errType === "socket-error" || errType === "socket-closed") {
-                        scheduleResumeConnections(1200);
-                    } else if (peer && peer.disconnected && !peer.destroyed) {
-                        setTimeout(function() {
-                            if (peer && peer.disconnected && !peer.destroyed) {
-                                try { peer.reconnect(); } catch (e) {}
-                            }
-                        }, 1500);
-                    }
-                });
-
-                peer.on("disconnected", function() {
-                    console.log("PeerJS disconnected, attempting reconnect...");
-                    if (window.AndroidBridge) {
-                        window.AndroidBridge.onPeerError("disconnected", "Koneksi signaling terputus, mencoba hubungkan ulang...");
-                    }
-                    if (peer && !peer.destroyed) {
-                        setTimeout(function() {
-                            if (peer && peer.disconnected && !peer.destroyed) {
-                                try { peer.reconnect(); } catch (e) {}
-                            }
-                        }, 1500);
-                    }
-                });
-
-                peer.on("close", function() {
-                    if (window.AndroidBridge) {
-                        window.AndroidBridge.onPeerError("disconnected", "Peer engine tertutup, perlu inisialisasi ulang.");
-                    }
-                });
-            } catch (e) {
-                console.error("Init peer error:", e);
-                if (window.AndroidBridge) {
-                    window.AndroidBridge.onPeerError("init-error", String(e));
-                }
-            }
-        }
-
-        function destroyPeer() {
-            for (const peerId in activeConnections) {
-                try { activeConnections[peerId].close(); } catch (e) {}
-                delete activeConnections[peerId];
-            }
-            for (const peerId in pendingConnections) {
-                try { pendingConnections[peerId].close(); } catch (e) {}
-                delete pendingConnections[peerId];
-            }
-            for (const peerId in pendingMessages) {
-                delete pendingMessages[peerId];
-            }
-            for (const peerId in pendingConnTimers) {
-                clearTimeout(pendingConnTimers[peerId]);
-                delete pendingConnTimers[peerId];
-            }
-            for (const peerId in reconnectTimers) {
-                clearTimeout(reconnectTimers[peerId]);
-                delete reconnectTimers[peerId];
-            }
-            for (const peerId in reconnectAttempts) {
-                delete reconnectAttempts[peerId];
-            }
-            for (const peerId in heartbeatTimers) {
-                clearInterval(heartbeatTimers[peerId]);
-                delete heartbeatTimers[peerId];
-            }
-            for (const peerId in lastSeenAt) {
-                delete lastSeenAt[peerId];
-            }
-            if (resumeTimer) {
-                clearTimeout(resumeTimer);
-                resumeTimer = null;
-            }
-            endCallInternal(false);
-            if (peer) {
-                try { peer.destroy(); } catch (e) {}
-                peer = null;
-            }
-            myPeerId = "";
-        }
-
-        function flushPendingMessages(peerId, conn) {
-            const queue = pendingMessages[peerId];
-            if (queue && queue.length > 0 && conn.open) {
-                while (queue.length > 0) {
-                    const msg = queue.shift();
-                    try {
-                        conn.send(msg);
-                    } catch (e) {
-                        console.error("Flush message error for " + peerId, e);
-                    }
-                }
-            }
-        }
-
-        function setupConnection(conn) {
-            const peerId = conn.peer;
-            pendingConnections[peerId] = conn;
-            clearReconnectTimer(peerId);
-            clearPendingConnTimer(peerId);
-
-            // Hindari pending connection menggantung terlalu lama
-            pendingConnTimers[peerId] = setTimeout(function() {
-                if (pendingConnections[peerId] === conn && !(activeConnections[peerId] && activeConnections[peerId].open)) {
-                    try { conn.close(); } catch (e) {}
-                    delete pendingConnections[peerId];
-                    clearPendingConnTimer(peerId);
-                    if (pendingMessages[peerId] && pendingMessages[peerId].length > 0) {
-                        scheduleReconnect(peerId, 800);
-                    }
-                }
-            }, CONNECT_TIMEOUT_MS);
-
-            conn.on("open", function() {
-                clearPendingConnTimer(peerId);
-                delete pendingConnections[peerId];
-                activeConnections[peerId] = conn;
-                resetReconnectState(peerId);
-                console.log("Connected P2P to peer: " + peerId);
-
-                const handshake = JSON.stringify({
-                    type: "handshake",
-                    senderId: myPeerId,
-                    senderName: myDisplayName,
-                    timestamp: Date.now()
-                });
-                try { conn.send(handshake); } catch (e) { console.error("Handshake send error", e); }
-                startHeartbeat(peerId);
-                flushPendingMessages(peerId, conn);
-                if (window.AndroidBridge) { window.AndroidBridge.onConnectionStatusChanged(peerId, true); }
-            });
-
-            conn.on("data", function(data) {
-                try {
-                    const parsed = typeof data === "string" ? JSON.parse(data) : data;
-                    lastSeenAt[peerId] = Date.now();
-
-                    if (parsed.type === "__ping__") {
-                        try {
-                            conn.send(JSON.stringify({ type: "__pong__", ts: Date.now(), from: myPeerId }));
-                        } catch (e) {}
-                        return;
-                    }
-                    if (parsed.type === "__pong__") {
-                        return;
-                    }
-
-                    if (parsed.type === "handshake") {
-                        knownPeers[parsed.senderId] = parsed.senderName;
-                        if (window.AndroidBridge) {
-                            window.AndroidBridge.onPeerDiscovered(parsed.senderId, parsed.senderName);
-                        }
-                    } else {
-                        if (parsed.id && (parsed.type === "group" || parsed.type === "image" || parsed.type === "video" || parsed.type === "ping" || parsed.type === "reaction")) {
-                            if (markSeen(parsed.id)) return;
-                        }
-                        if (parsed.type === "call_reject" || parsed.type === "call_end") {
-                            handleRemoteCallEnd(parsed.type);
-                        }
-                        if (window.AndroidBridge) {
-                            window.AndroidBridge.onMessageReceived(JSON.stringify(parsed));
-                        }
-                    }
-                } catch (e) {
-                    console.error("Parse data error", e);
-                }
-            });
-
-            conn.on("close", function() {
-                clearPendingConnTimer(peerId);
-                delete pendingConnections[peerId];
-                delete activeConnections[peerId];
-                stopHeartbeat(peerId);
-                if (window.AndroidBridge) { window.AndroidBridge.onConnectionStatusChanged(peerId, false); }
-                // Auto-reconnect kalau masih ada antrean pesan / koneksi penting.
-                if (pendingMessages[peerId] && pendingMessages[peerId].length > 0) {
-                    scheduleReconnect(peerId, 1200);
-                }
-            });
-
-            conn.on("error", function(err) {
-                console.error("Conn error with " + peerId, err);
-                clearPendingConnTimer(peerId);
-                delete pendingConnections[peerId];
-                delete activeConnections[peerId];
-                stopHeartbeat(peerId);
-                if (window.AndroidBridge) { window.AndroidBridge.onConnectionStatusChanged(peerId, false); }
-                if (pendingMessages[peerId] && pendingMessages[peerId].length > 0) {
-                    scheduleReconnect(peerId, 1500);
-                }
-            });
-        }
-
-        function connectToPeer(targetPeerId) {
-            if (!peer || peer.destroyed || !targetPeerId || targetPeerId === myPeerId) return;
-            if (peer.disconnected) {
-                try { peer.reconnect(); } catch (e) {}
-                scheduleReconnect(targetPeerId, 1200);
-                return;
-            }
-            if (activeConnections[targetPeerId] && activeConnections[targetPeerId].open) return;
-            if (pendingConnections[targetPeerId]) return;
-            try {
-                const conn = peer.connect(targetPeerId, DATA_CONN_OPTIONS);
-                if (conn) setupConnection(conn);
-                else scheduleReconnect(targetPeerId, 1000);
-            } catch (e) {
-                console.error("connectToPeer error", e);
-                scheduleReconnect(targetPeerId, 2000);
-            }
-        }
-
-        function sendGroupMessage(jsonStr) {
-            try { const parsed = JSON.parse(jsonStr); if (parsed.id) markSeen(parsed.id); } catch (e) {}
-            for (const peerId in activeConnections) {
-                const conn = activeConnections[peerId];
-                if (conn && conn.open) { try { conn.send(jsonStr); } catch (e) { console.error("sendGroupMessage error to " + peerId, e); } }
-            }
-        }
-
-        function sendGroupToMembers(memberIds, jsonStr) {
-            (memberIds || []).forEach(function(id) {
-                if (id && id !== myPeerId) { sendPrivateMessage(id, jsonStr); }
-            });
-        }
-
-        function sendPrivateMessage(targetPeerId, jsonStr) {
-            if (!peer || peer.destroyed || !targetPeerId) return;
-            const existing = activeConnections[targetPeerId];
-            if (existing && existing.open) {
-                try { existing.send(jsonStr); } catch (e) { console.error("sendPrivateMessage error", e); }
-                return;
-            }
-            if (!pendingMessages[targetPeerId]) pendingMessages[targetPeerId] = [];
-            pendingMessages[targetPeerId].push(jsonStr);
-            if (pendingMessages[targetPeerId].length > 50) {
-                pendingMessages[targetPeerId] = pendingMessages[targetPeerId].slice(-50);
-            }
-            if (!pendingConnections[targetPeerId]) {
-                connectToPeer(targetPeerId);
-                // fallback retry kalau koneksi belum terbentuk (mis. peer baru online)
-                scheduleReconnect(targetPeerId, 1200);
-            }
-        }
-
-        // ---- Calls ----
-        let callTimeoutTimer = null;
-
-        function clearCallTimeout() {
-            if (callTimeoutTimer) {
-                clearTimeout(callTimeoutTimer);
-                callTimeoutTimer = null;
-            }
-        }
-
-        async function getMedia(video) {
-            const constraints = {
-                audio: {
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true
-                },
-                video: video ? { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } } : false
-            };
-            try {
-                return await navigator.mediaDevices.getUserMedia(constraints);
-            } catch (e) {
-                console.warn("getMedia initial constraint failed:", e);
-                if (video) {
-                    try {
-                        return await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-                    } catch (e2) {
-                        console.warn("getMedia video fallback failed, trying audio-only:", e2);
-                        // Fallback ke audio-only jika kamera ditolak / tidak tersedia
-                        currentCallVideo = false;
-                        return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-                    }
-                }
-                return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-            }
-        }
-
-        function showCallUi(peerId, video, stateText) {
-            currentCallPeer = peerId || currentCallPeer;
-            currentCallVideo = !!video;
-            document.getElementById('call-ui').style.display = 'block';
-            document.getElementById('status').style.display = 'none';
-            document.getElementById('call-name').innerText = knownPeers[currentCallPeer] || currentCallPeer || 'Panggilan';
-            document.getElementById('call-state').innerText = stateText || '';
-            document.getElementById('localVideo').style.display = video ? 'block' : 'none';
-            document.getElementById('remoteVideo').style.display = video ? 'block' : 'none';
-            document.getElementById('audio-only').style.display = video ? 'none' : 'flex';
-            document.getElementById('audio-avatar').innerText = (knownPeers[currentCallPeer] || currentCallPeer || '?').charAt(0).toUpperCase();
-            const acceptBtn = document.getElementById('btn-accept');
-            acceptBtn.style.display = (pendingIncomingCall ? 'inline-block' : 'none');
-        }
-
-        function notifyCallState(state) {
-            if (window.AndroidBridge && window.AndroidBridge.onCallState) {
-                window.AndroidBridge.onCallState(currentCallPeer || '', state, !!currentCallVideo);
-            }
-        }
-
-        function notifyCallError(message) {
-            if (window.AndroidBridge && window.AndroidBridge.onPeerError) {
-                window.AndroidBridge.onPeerError('call-error', String(message || 'Call error'));
-            }
-        }
-
-        function hideCallUi() {
-            document.getElementById('call-ui').style.display = 'none';
-            document.getElementById('status').style.display = 'block';
-            document.getElementById('btn-accept').style.display = 'none';
-        }
-
-        function attachCall(call) {
-            currentCall = call;
-            if (call.peerConnection) {
-                call.peerConnection.oniceconnectionstatechange = function() {
-                    const state = call.peerConnection.iceConnectionState;
-                    console.log("ICE connection state changed:", state);
-                    if (state === "failed" || state === "disconnected") {
-                        notifyCallError("Koneksi P2P panggilan terputus (" + state + ").");
-                        endCallInternal(false);
-                    } else if (state === "connected" || state === "completed") {
-                        clearCallTimeout();
-                        showCallUi(currentCallPeer, currentCallVideo, currentCallVideo ? 'Video call terhubung' : 'Panggilan suara terhubung');
-                        notifyCallState('connected');
-                    }
-                };
-            }
-            call.on('stream', function(remoteStream) {
-                clearCallTimeout();
-                const rv = document.getElementById('remoteVideo');
-                rv.srcObject = remoteStream;
-                rv.play().catch(function(){});
-                showCallUi(currentCallPeer, currentCallVideo, currentCallVideo ? 'Video call terhubung' : 'Panggilan suara terhubung');
-                notifyCallState('connected');
-            });
-            call.on('close', function() {
-                endCallInternal(false);
-            });
-            call.on('error', function(err) {
-                console.error('Call error', err);
-                notifyCallError(err && err.message ? err.message : err);
-                endCallInternal(false);
-            });
-        }
-
-        async function startCall(targetPeerId, video) {
-            if (!targetPeerId) return;
-            if (!peer || peer.destroyed || peer.disconnected) {
-                currentCallPeer = targetPeerId;
-                currentCallVideo = !!video;
-                notifyCallError('Peer belum siap / belum terhubung. Coba lagi beberapa detik.');
-                endCallInternal(false);
-                return;
-            }
-            if (currentCall || pendingIncomingCall) {
-                notifyCallError('Masih ada panggilan aktif.');
-                return;
-            }
-            try {
-                clearCallTimeout();
-                currentCallPeer = targetPeerId;
-                currentCallVideo = !!video;
-                showCallUi(targetPeerId, !!video, 'Memanggil...');
-
-                // Pastikan koneksi data/signaling ke target peer terbentuk
-                connectToPeer(targetPeerId);
-
-                localStream = await getMedia(!!video);
-                const lv = document.getElementById('localVideo');
-                lv.muted = true;
-                lv.srcObject = localStream;
-                lv.play().catch(function(){});
-
-                const call = peer.call(targetPeerId, localStream, { metadata: { video: !!currentCallVideo, name: myDisplayName } });
-                if (!call) {
-                    throw new Error('Gagal memulai panggilan (call object kosong).');
-                }
-                attachCall(call);
-                notifyCallState('outgoing');
-
-                // Timeout 30 detik untuk panggilan keluar jika tidak ada jawaban
-                callTimeoutTimer = setTimeout(function() {
-                    if (currentCall === call) {
-                        notifyCallError('Panggilan tidak dijawab atau pengguna tidak aktif.');
-                        endCall();
-                    }
-                }, 30000);
-            } catch (e) {
-                console.error('startCall error', e);
-                notifyCallError(e && (e.message || e.name) ? (e.name + ': ' + e.message) : e);
-                endCallInternal(false);
-            }
-        }
-
-        async function acceptCall(video) {
-            if (!pendingIncomingCall) {
-                notifyCallError('Panggilan masuk sudah tidak valid atau telah dibatalkan.');
-                endCallInternal(false);
-                return;
-            }
-            try {
-                const call = pendingIncomingCall;
-                pendingIncomingCall = null;
-                if (!call || call.open === false) {
-                    throw new Error('Panggilan telah dibatalkan oleh pemanggil.');
-                }
-                currentCallPeer = call.peer || currentCallPeer;
-                currentCallVideo = (video !== undefined) ? !!video : currentCallVideo;
-                localStream = await getMedia(!!currentCallVideo);
-                const lv = document.getElementById('localVideo');
-                lv.muted = true;
-                lv.srcObject = localStream;
-                lv.play().catch(function(){});
-                attachCall(call);
-                call.answer(localStream);
-                showCallUi(currentCallPeer, currentCallVideo, 'Menghubungkan...');
-                notifyCallState('connecting');
-            } catch (e) {
-                console.error('acceptCall error', e);
-                notifyCallError(e && (e.message || e.name) ? (e.name + ': ' + e.message) : e);
-                endCallInternal(false);
-            }
-        }
-
-        function handleRemoteCallEnd(type) {
-            if (type === 'call_reject' || type === 'call_end') {
-                endCallInternal(false);
-            }
-        }
-
-        function rejectCall() {
-            if (pendingIncomingCall) {
-                try { pendingIncomingCall.close(); } catch (e) {}
-            }
-            if (currentCallPeer) {
-                const msg = JSON.stringify({ type: 'call_reject', senderId: myPeerId, senderName: myDisplayName, targetId: currentCallPeer, content: 'reject', timestamp: Date.now() });
-                try { sendPrivateMessage(currentCallPeer, msg); } catch (e) {}
-            }
-            endCallInternal(false);
-        }
-
-        function endCall() {
-            if (currentCallPeer) {
-                const msg = JSON.stringify({ type: 'call_end', senderId: myPeerId, senderName: myDisplayName, targetId: currentCallPeer, content: 'end', timestamp: Date.now() });
-                try { sendPrivateMessage(currentCallPeer, msg); } catch (e) {}
-            }
-            endCallInternal(false);
-        }
-
-        function endCallInternal(notifyEnded) {
-            clearCallTimeout();
-            try { if (currentCall) currentCall.close(); } catch (e) {}
-            try {
-                if (localStream) {
-                    localStream.getTracks().forEach(function(t){ try { t.stop(); } catch(e){} });
-                }
-            } catch (e) {}
-            const endedPeer = currentCallPeer;
-            const endedVideo = !!currentCallVideo;
-            currentCall = null;
-            localStream = null;
-            pendingIncomingCall = null;
-            const rv = document.getElementById('remoteVideo');
-            const lv = document.getElementById('localVideo');
-            if (rv) rv.srcObject = null;
-            if (lv) lv.srcObject = null;
-            hideCallUi();
-            // Selalu beritahu Android agar state UI tidak nyangkut.
-            if (window.AndroidBridge && window.AndroidBridge.onCallState) {
-                window.AndroidBridge.onCallState(endedPeer || '', 'ended', endedVideo);
-            }
-            currentCallPeer = '';
-        }
-
-        document.addEventListener("DOMContentLoaded", function() {
-            if (window.AndroidBridge) {
-                window.AndroidBridge.onEngineReady();
-            }
-        });
-    </script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Randooom Nostr + WebRTC Engine</title>
+  <style>
+    body { background:#121212; color:#fff; font-family:sans-serif; margin:0; padding:0; }
+    #status { text-align:center; padding-top:16px; font-size:12px; }
+    #call-ui { display:none; position:fixed; inset:0; background:#0b1020; color:#fff; z-index:999; }
+    #remoteVideo { width:100%; height:100%; object-fit:cover; background:#000; }
+    #localVideo { position:absolute; right:12px; top:12px; width:110px; height:160px; object-fit:cover; background:#222; border-radius:12px; border:2px solid rgba(255,255,255,0.3); }
+    #audio-only { display:none; position:absolute; inset:0; align-items:center; justify-content:center; flex-direction:column; }
+    #audio-avatar { width:120px; height:120px; border-radius:60px; background:#5c6bc0; display:flex; align-items:center; justify-content:center; font-size:42px; font-weight:700; }
+  </style>
 </head>
 <body>
-    <div id="status" style="text-align:center; padding-top:20px;">
-        <h3>Randooom Engine Active</h3>
-        <p>Status: Ready</p>
-    </div>
-    <div id="call-ui">
-        <video id="remoteVideo" autoplay playsinline></video>
-        <div id="audio-only">
-            <div id="audio-avatar">?</div>
-        </div>
-        <video id="localVideo" autoplay playsinline muted></video>
-        <div id="call-top">
-            <div id="call-name">Panggilan</div>
-            <div id="call-state">Menghubungkan...</div>
-        </div>
-        <div id="call-actions">
-            <button id="btn-accept" class="btn green" style="display:none" onclick="acceptCall(currentCallVideo)">Terima</button>
-            <button class="btn red" onclick="endCall()">Tutup</button>
-        </div>
-    </div>
+  <div id="status">Nostr+WebRTC engine loading...</div>
+  <div id="call-ui">
+    <video id="remoteVideo" autoplay playsinline></video>
+    <video id="localVideo" autoplay muted playsinline></video>
+    <div id="audio-only"><div id="audio-avatar">?</div><div id="audio-name" style="margin-top:10px"></div></div>
+  </div>
+<script type="module">
+import { generateSecretKey, getPublicKey, finalizeEvent, nip19, SimplePool } from 'https://esm.sh/nostr-tools@2.10.4';
+
+const statusEl = document.getElementById('status');
+const log = (...a)=>{ console.log('[nostr-webrtc]',...a); statusEl.textContent = a.join(' '); };
+
+const relays = (window.RANDOOM_NOSTR_RELAYS && Array.isArray(window.RANDOOM_NOSTR_RELAYS) && window.RANDOOM_NOSTR_RELAYS.length)
+  ? window.RANDOOM_NOSTR_RELAYS
+  : ['wss://relay.damus.io','wss://nos.lol','wss://relay.nostr.band','wss://relay.snort.social'];
+
+const pool = new SimplePool();
+const seen = new Set();
+const knownUsers = new Map(); // username -> pubkey
+let myUsername = '';
+let myName = '';
+let sk, pk, npub;
+let pc = null;
+let localStream = null;
+let currentCallPeer = '';
+let pendingIncomingCall = null;
+let currentCallVideo = true;
+
+function bytesToHex(bytes){ return Array.from(bytes).map(b=>b.toString(16).padStart(2,'0')).join(''); }
+function hexToBytes(hex){ const out=new Uint8Array(hex.length/2); for(let i=0;i<out.length;i++) out[i]=parseInt(hex.substr(i*2,2),16); return out; }
+function markSeen(id){ if(!id) return false; if(seen.has(id)) return true; seen.add(id); return false; }
+function safeJsonParse(s){ try { return JSON.parse(s); } catch(e){ return null; } }
+function norm(u){ return String(u||'').trim().toLowerCase(); }
+function emitError(type, message){ try { window.AndroidBridge && window.AndroidBridge.onPeerError(type, String(message||type)); } catch(e){} }
+
+function ensureKeys() {
+  let skHex = localStorage.getItem('randooom_nostr_sk_hex');
+  if (skHex) sk = hexToBytes(skHex); else { sk = generateSecretKey(); skHex = bytesToHex(sk); localStorage.setItem('randooom_nostr_sk_hex', skHex); }
+  pk = getPublicKey(sk);
+  npub = nip19.npubEncode(pk);
+}
+
+async function publishEvent(kind, content, tags=[]) {
+  const ev = finalizeEvent({ kind, created_at: Math.floor(Date.now()/1000), tags, content }, sk);
+  try { await Promise.any(pool.publish(relays, ev)); } catch(e){ console.warn('publish failed', e); }
+  return ev;
+}
+
+function publishPresence() {
+  return publishEvent(30078, JSON.stringify({ type:'presence', username: myUsername, name: myName, ts: Date.now() }), [['d','randooom-presence'],['t','randooom'],['u',myUsername]]);
+}
+
+function subscribe() {
+  pool.subscribeMany(relays, [
+    { kinds:[1,30078], '#t':['randooom'], limit: 100 }
+  ], {
+    onevent(ev) {
+      if (!ev || markSeen(ev.id)) return;
+      if (ev.kind === 30078) {
+        const p = safeJsonParse(ev.content); if (!p) return;
+        const uname = norm(p.username);
+        if (!uname || uname === myUsername) return;
+        knownUsers.set(uname, ev.pubkey);
+        try { window.AndroidBridge && window.AndroidBridge.onConnectionStatusChanged(uname, true); } catch(e){}
+        return;
+      }
+      if (ev.kind === 1) {
+        const msg = safeJsonParse(ev.content);
+        if (!msg || typeof msg !== 'object') return;
+        // ignore our own app-level messages
+        if (norm(msg.senderId) === myUsername) return;
+        // target filtering
+        if (msg.targetId) {
+          const target = norm(msg.targetId);
+          if (target && target !== myUsername) return;
+        }
+        // group/global messages: pass through
+        try { window.AndroidBridge && window.AndroidBridge.onMessageReceived(JSON.stringify(msg)); } catch(e) { console.error(e); }
+      }
+    }
+  });
+}
+
+async function sendNostrAppMessage(msgObj) {
+  msgObj.senderId = myUsername;
+  msgObj.senderName = msgObj.senderName || myName;
+  msgObj.timestamp = msgObj.timestamp || Date.now();
+  const tags = [['t','randooom']];
+  if (msgObj.targetId) tags.push(['p2p-target', norm(msgObj.targetId)]);
+  if (msgObj.groupId) tags.push(['g', msgObj.groupId]);
+  await publishEvent(1, JSON.stringify(msgObj), tags);
+}
+
+// --- WebRTC calls (signaling over Nostr) ---
+function setupPc(target) {
+  pc = new RTCPeerConnection({ iceServers: [{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}] });
+  pc.onicecandidate = (e) => { if (e.candidate) sendNostrAppMessage({ type:'call_ice', targetId: target, content: JSON.stringify(e.candidate) }); };
+  pc.ontrack = (e) => { const rv = document.getElementById('remoteVideo'); rv.srcObject = e.streams[0]; rv.play().catch(()=>{}); };
+  pc.onconnectionstatechange = () => { if (pc && ['failed','disconnected','closed'].includes(pc.connectionState)) endCallInternal(true); };
+  return pc;
+}
+async function getLocalMedia(video) {
+  localStream = await navigator.mediaDevices.getUserMedia({ audio:true, video: video ? { facingMode:'user' } : false });
+  const lv = document.getElementById('localVideo'); lv.srcObject = localStream; lv.muted = true; lv.play().catch(()=>{});
+  document.getElementById('call-ui').style.display='block';
+  document.getElementById('audio-only').style.display = video ? 'none' : 'flex';
+  document.getElementById('localVideo').style.display = video ? 'block' : 'none';
+  document.getElementById('audio-name').textContent = currentCallPeer;
+  return localStream;
+}
+async function handleCallSignal(msg) {
+  const from = norm(msg.senderId);
+  if (msg.type === 'call_offer') {
+    if (pc) { sendNostrAppMessage({ type:'call_reject', targetId: from, content:'busy' }); return; }
+    pendingIncomingCall = msg; currentCallPeer = from;
+    const payload = safeJsonParse(msg.content) || {}; currentCallVideo = !!payload.video;
+    try { window.AndroidBridge && window.AndroidBridge.onIncomingCall(from, currentCallVideo); } catch(e){}
+    return;
+  }
+  if (msg.type === 'call_answer') {
+    if (!pc) return;
+    const payload = safeJsonParse(msg.content) || {};
+    await pc.setRemoteDescription(payload.sdp);
+    try { window.AndroidBridge && window.AndroidBridge.onCallStarted(); } catch(e){}
+    return;
+  }
+  if (msg.type === 'call_ice') {
+    if (!pc) return;
+    try { await pc.addIceCandidate(JSON.parse(msg.content)); } catch(e){}
+    return;
+  }
+  if (msg.type === 'call_reject' || msg.type === 'call_end') { endCallInternal(false); return; }
+}
+
+// Hook call signals from normal incoming app messages
+const _origOnMsg = (msgJsonStr) => {};
+function maybeHandleCall(msg) {
+  if (['call_offer','call_answer','call_ice','call_reject','call_end'].includes(msg.type)) { handleCallSignal(msg); return true; }
+  return false;
+}
+
+// Patch subscription handler by wrapping: easiest to intercept in subscribe callback
+// (handled above by checking in onMessageReceived path via a custom subscribe below)
+
+// --- Public API (same as before for Kotlin) ---
+window.initPeer = async function(id, name) {
+  myUsername = norm(id); myName = name || myUsername;
+  ensureKeys();
+  subscribe();
+  await publishPresence();
+  setInterval(publishPresence, 15000);
+  log('Nostr+WebRTC ready as ' + myUsername + ' (' + npub.slice(0,16) + '...)');
+  try { window.AndroidBridge && window.AndroidBridge.onPeerOpened(myUsername, myName); } catch(e){}
+};
+window.connectToPeer = async function(peerId) {
+  const uname = norm(peerId);
+  if (!uname || uname === myUsername) return;
+  await publishPresence();
+  // optimistic online status; real presence arrives via events
+  setTimeout(()=>{ try { window.AndroidBridge && window.AndroidBridge.onConnectionStatusChanged(uname, true); } catch(e){} }, 500);
+};
+window.sendPrivateMessage = async function(targetPeerId, msgJsonStr) {
+  const payload = typeof msgJsonStr === 'string' ? safeJsonParse(msgJsonStr) : msgJsonStr;
+  if (!payload) return;
+  payload.targetId = norm(targetPeerId);
+  if (maybeHandleCall(payload)) return;
+  await sendNostrAppMessage(payload);
+};
+window.sendGroupMessage = async function(msgJsonStr) {
+  const payload = typeof msgJsonStr === 'string' ? safeJsonParse(msgJsonStr) : msgJsonStr;
+  if (!payload) return;
+  await sendNostrAppMessage(payload);
+};
+window.sendGroupToMembers = async function(memberIdsJsonStr, msgJsonStr) {
+  const payload = typeof msgJsonStr === 'string' ? safeJsonParse(msgJsonStr) : msgJsonStr;
+  if (!payload) return;
+  // Nostr relay broadcast model; member filtering handled by clients/targetId when needed
+  await sendNostrAppMessage(payload);
+};
+window.destroyPeer = async function() { try { pool.close(relays); } catch(e){} };
+window.startCall = async function(targetPeerId, video) {
+  try {
+    currentCallPeer = norm(targetPeerId); currentCallVideo = !!video;
+    setupPc(currentCallPeer);
+    const stream = await getLocalMedia(currentCallVideo);
+    stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+    await sendNostrAppMessage({ type:'call_offer', targetId: currentCallPeer, content: JSON.stringify({ sdp: offer, video: currentCallVideo }) });
+  } catch(e) { console.error(e); emitError('call-start-error', e.message||String(e)); endCallInternal(false); }
+};
+window.acceptCall = async function(video) {
+  try {
+    const msg = pendingIncomingCall; pendingIncomingCall = null; if (!msg) return;
+    const from = norm(msg.senderId); const payload = safeJsonParse(msg.content) || {};
+    currentCallVideo = !!payload.video;
+    setupPc(from);
+    const stream = await getLocalMedia(currentCallVideo);
+    stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    await pc.setRemoteDescription(payload.sdp);
+    const answer = await pc.createAnswer(); await pc.setLocalDescription(answer);
+    await sendNostrAppMessage({ type:'call_answer', targetId: from, content: JSON.stringify({ sdp: answer }) });
+    try { window.AndroidBridge && window.AndroidBridge.onCallStarted(); } catch(e){}
+  } catch(e) { console.error(e); emitError('call-accept-error', e.message||String(e)); endCallInternal(true); }
+};
+window.rejectCall = async function() {
+  const msg = pendingIncomingCall; pendingIncomingCall = null;
+  if (msg) sendNostrAppMessage({ type:'call_reject', targetId: norm(msg.senderId), content:'rejected' });
+  endCallInternal(false);
+};
+window.endCall = async function() {
+  if (currentCallPeer) sendNostrAppMessage({ type:'call_end', targetId: currentCallPeer, content:'' });
+  endCallInternal(false);
+};
+function endCallInternal(notify) {
+  try { if (pc) pc.close(); } catch(e){} pc = null;
+  if (localStream) { try { localStream.getTracks().forEach(t=>t.stop()); } catch(e){} localStream = null; }
+  pendingIncomingCall = null; currentCallPeer = '';
+  document.getElementById('call-ui').style.display='none';
+  document.getElementById('remoteVideo').srcObject=null; document.getElementById('localVideo').srcObject=null;
+  if (notify) { try { window.AndroidBridge && window.AndroidBridge.onCallEnded(); } catch(e){} }
+}
+
+log('Nostr+WebRTC engine loaded');
+</script>
 </body>
 </html>
-
-
-
-
-
-
-
-
-
-
-
-

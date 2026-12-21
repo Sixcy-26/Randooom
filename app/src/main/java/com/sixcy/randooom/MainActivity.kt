@@ -1,4 +1,4 @@
-package com.sixcy.randooom
+﻿package com.sixcy.randooom
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -11,8 +11,6 @@ import android.webkit.ConsoleMessage
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -76,9 +74,9 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.sixcy.randooom.notif.ChatNotifications
 import com.sixcy.randooom.notif.RandooomKeepAliveService
 import com.sixcy.randooom.peer.CallUiState
-import com.sixcy.randooom.peer.PeerBridge
 import com.sixcy.randooom.peer.PeerUser
 import com.sixcy.randooom.peer.PeerViewModel
+import com.sixcy.randooom.ui.AppThemeMode
 import com.sixcy.randooom.ui.AuroraBackground
 import com.sixcy.randooom.ui.AuroraColors
 import com.sixcy.randooom.ui.AuthScreen
@@ -86,35 +84,13 @@ import com.sixcy.randooom.ui.GoogleUsernameDialog
 import com.sixcy.randooom.ui.GroupChatScreen
 import com.sixcy.randooom.ui.MainScreen
 import com.sixcy.randooom.ui.PrivateChatScreen
+import com.sixcy.randooom.ui.RandooomAppTheme
 import com.sixcy.randooom.ui.SettingsScreen
 import kotlinx.coroutines.launch
-
-private val RandooomAuroraColors = darkColorScheme(
-    primary = AuroraColors.Violet,
-    onPrimary = Color.White,
-    primaryContainer = AuroraColors.Violet.copy(alpha = 0.24f),
-    onPrimaryContainer = AuroraColors.Ink,
-    secondary = AuroraColors.Cyan,
-    onSecondary = AuroraColors.Bg0,
-    secondaryContainer = AuroraColors.Cyan.copy(alpha = 0.14f),
-    onSecondaryContainer = AuroraColors.Cyan,
-    tertiary = AuroraColors.Coral,
-    onTertiary = Color.White,
-    background = Color.Transparent,
-    onBackground = AuroraColors.Ink,
-    surface = AuroraColors.Glass2,
-    onSurface = AuroraColors.Ink,
-    surfaceVariant = AuroraColors.Glass,
-    onSurfaceVariant = AuroraColors.Muted,
-    outline = AuroraColors.Faint,
-    error = AuroraColors.Red,
-    onError = Color.White,
-)
 
 class MainActivity : AppCompatActivity() {
 
     private val viewModel: PeerViewModel by viewModels()
-    private var peerWebView: WebView? = null
     private var isBiometricUnlocked by mutableStateOf(true)
 
     private val notifPermissionLauncher = registerForActivityResult(
@@ -124,6 +100,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var pendingCallTarget: Pair<String, Boolean>? = null
     private val callPermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -155,12 +132,25 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         ChatNotifications.ensureChannels(this)
         ensureNotificationPermissionAndStartService()
+        com.sixcy.randooom.telecom.TelecomHelper.registerPhoneAccount(this)
+        com.sixcy.randooom.telecom.CallActionReceiver.onAnswer = { viewModel.acceptIncomingCall() }
+        com.sixcy.randooom.telecom.CallActionReceiver.onReject = { viewModel.rejectIncomingCall() }
+        com.sixcy.randooom.telecom.CallActionReceiver.onEnd = { viewModel.endCall() }
         setupBiometricLock()
         checkForAppUpdateInBackground(force = false)
 
         setContent {
-            AuroraBackground {
-                MaterialTheme(colorScheme = RandooomAuroraColors) {
+            val prefs = getSharedPreferences("randooom_prefs", MODE_PRIVATE)
+            var currentThemeMode by remember {
+                mutableStateOf(
+                    AppThemeMode.entries.firstOrNull {
+                        it.key == prefs.getString("app_theme", AppThemeMode.MODS_SOLID.key)
+                    } ?: AppThemeMode.MODS_SOLID
+                )
+            }
+
+            RandooomAppTheme(themeMode = currentThemeMode) {
+                AuroraBackground {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
                         color = Color.Transparent
@@ -178,6 +168,7 @@ class MainActivity : AppCompatActivity() {
                         val groupChatMessages by viewModel.groupChatMessages.collectAsState()
                         val peers by viewModel.peers.collectAsState()
                         val privateMessagesMap by viewModel.privateMessages.collectAsState()
+                        val archivedPrivateChatIds by viewModel.archivedPrivateChats.collectAsState()
                         val typingStatusMap by viewModel.typingStatus.collectAsState()
                         val isOnlineConnected by viewModel.isOnlineConnected.collectAsState()
                         val isP2pReady by viewModel.isP2pReady.collectAsState()
@@ -242,7 +233,7 @@ class MainActivity : AppCompatActivity() {
                         if (call != null) {
                             CallOverlay(
                                 call = call,
-                                webView = peerWebView,
+                                webRtcManager = viewModel.webRtcManager,
                                 onAccept = { viewModel.acceptIncomingCall() },
                                 onReject = { viewModel.rejectIncomingCall() },
                                 onEnd = { viewModel.endCall() }
@@ -331,6 +322,9 @@ class MainActivity : AppCompatActivity() {
                                     onSendGroupReaction = { msgId, emoji ->
                                         viewModel.sendGlobalGroupReaction(msgId, emoji)
                                     },
+                                    onClearGlobalChat = {
+                                        viewModel.clearGlobalChat()
+                                    },
                                     onCreateGroup = { name, members, onResult ->
                                         viewModel.createGroup(name, members, onResult)
                                     },
@@ -359,7 +353,11 @@ class MainActivity : AppCompatActivity() {
                                         navController.navigate("auth") {
                                             popUpTo("main") { inclusive = true }
                                         }
-                                    }
+                                    },
+                                    archivedPrivateChatIds = archivedPrivateChatIds,
+                                    onArchivePrivateChat = { viewModel.archivePrivateChat(it) },
+                                    onUnarchivePrivateChat = { viewModel.unarchivePrivateChat(it) },
+                                    onDeletePrivateChat = { viewModel.clearPrivateChat(it) }
                                 )
                             }
 
@@ -395,6 +393,9 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     onSendReaction = { msgId, emoji ->
                                         viewModel.sendGroupChatReaction(groupId, msgId, emoji)
+                                    },
+                                    onClearChat = {
+                                        viewModel.clearGroupChat(groupId)
                                     }
                                 )
                             }
@@ -402,6 +403,13 @@ class MainActivity : AppCompatActivity() {
                             composable("settings") {
                                 SettingsScreen(
                                     currentUser = currentUser,
+                                    currentThemeMode = currentThemeMode,
+                                    onThemeChange = { newTheme ->
+                                        currentThemeMode = newTheme
+                                        prefs.edit().putString("app_theme", newTheme.key).apply()
+                                    },
+                                    friends = peers.filter { it.isFriend },
+                                    chatGroups = chatGroups,
                                     onBack = { navController.popBackStack() },
                                     onUpdateFullName = { fullName ->
                                         viewModel.updateFullName(fullName)
@@ -417,6 +425,9 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     onRestoreBackup = { json ->
                                         viewModel.restoreChatBackup(json)
+                                    },
+                                    onClearAllChats = {
+                                        viewModel.clearAllChats()
                                     },
                                     onCheckUpdate = { callback ->
                                         viewModel.checkGitHubUpdate(callback)
@@ -478,6 +489,9 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     onSendAttachment = { type, content ->
                                         viewModel.sendPrivateAttachment(friendId, type, content)
+                                    },
+                                    onClearChat = {
+                                        viewModel.clearPrivateChat(friendId)
                                     }
                                 )
                             }
@@ -488,57 +502,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Defer WebView PeerJS init until after first Compose frame for faster startup
-        window.decorView.post {
-            initPeerWebView()
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun initPeerWebView() {
-        if (isFinishing || isDestroyed || peerWebView != null) return
-        peerWebView = WebView(this).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.mediaPlaybackRequiresUserGesture = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            webViewClient = WebViewClient()
-            webChromeClient = object : WebChromeClient() {
-                override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                    val text = "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
-                    if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                        Log.e("PeerJS", text)
-                    } else {
-                        Log.d("PeerJS", text)
-                    }
-                    return true
-                }
-
-                override fun onPermissionRequest(request: PermissionRequest) {
-                    val wanted = request.resources.filter {
-                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
-                            it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
-                    }.toTypedArray()
-                    if (wanted.isEmpty()) {
-                        request.deny()
-                        return
-                    }
-                    val perms = mutableListOf<String>()
-                    if (wanted.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) perms.add(Manifest.permission.RECORD_AUDIO)
-                    if (wanted.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) perms.add(Manifest.permission.CAMERA)
-                    val missing = perms.filter { ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED }
-                    if (missing.isEmpty()) {
-                        request.grant(wanted)
-                    } else {
-                        pendingWebPermissionRequest = request
-                        callPermissionsLauncher.launch(missing.toTypedArray())
-                    }
-                }
-            }
-            addJavascriptInterface(PeerBridge(viewModel), "AndroidBridge")
-            loadUrl("file:///android_asset/peer_engine.html")
-        }
-        viewModel.attachWebView(peerWebView!!)
+        // Native Nostr engine starts from ViewModel session init (no WebView P2P engine).
     }
 
     override fun onStart() {
@@ -570,8 +534,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        peerWebView?.destroy()
-        peerWebView = null
     }
 
     private fun launchGoogleSignIn(onResult: (Boolean, Boolean, String?, String?, String?) -> Unit) {
@@ -744,7 +706,7 @@ private fun CallErrorDialog(
 ) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF13183B),
+        containerColor = AuroraColors.Bg1,
         titleContentColor = AuroraColors.Ink,
         textContentColor = AuroraColors.Ink,
         shape = RoundedCornerShape(24.dp),
@@ -777,7 +739,7 @@ private fun CallErrorDialog(
 @Composable
 private fun CallOverlay(
     call: CallUiState,
-    webView: WebView?,
+    webRtcManager: com.sixcy.randooom.webrtc.NativeWebRtcCallManager,
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onEnd: () -> Unit
@@ -791,21 +753,31 @@ private fun CallOverlay(
         )
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (webView != null) {
+            AndroidView(
+                factory = { ctx ->
+                    org.webrtc.SurfaceViewRenderer(ctx).apply {
+                        runCatching { init(webRtcManager.eglContext(), null) }
+                        setMirror(false)
+                        webRtcManager.attachRemoteRenderer(this)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            if (call.isVideo) {
                 AndroidView(
-                    factory = { _ ->
-                        (webView.parent as? ViewGroup)?.removeView(webView)
-                        webView
+                    factory = { ctx ->
+                        org.webrtc.SurfaceViewRenderer(ctx).apply {
+                            runCatching { init(webRtcManager.eglContext(), null) }
+                            setMirror(true)
+                            setZOrderMediaOverlay(true)
+                            webRtcManager.attachLocalRenderer(this)
+                        }
                     },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 24.dp, end = 16.dp)
+                        .size(width = 110.dp, height = 160.dp)
                 )
-            } else {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Call engine tidak siap", color = Color.White)
-                }
             }
 
             // Top info / controls overlay
@@ -866,3 +838,10 @@ private fun CallOverlay(
         }
     }
 }
+
+
+
+
+
+
+

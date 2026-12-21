@@ -13,6 +13,7 @@ import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -75,7 +77,8 @@ fun PrivateChatScreen(
     onTypingChanged: (Boolean) -> Unit,
     onMarkAsRead: () -> Unit,
     onStartCall: (Boolean) -> Unit = {},
-    onSendAttachment: (String, String) -> Unit = { _, _ -> }
+    onSendAttachment: (String, String) -> Unit = { _, _ -> },
+    onClearChat: () -> Unit = {}
 ) {
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -233,6 +236,27 @@ fun PrivateChatScreen(
         }
     }
 
+    var showClearDialog by remember { mutableStateOf(false) }
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("Bersihkan Chat", fontWeight = FontWeight.Bold) },
+            text = { Text("Hapus semua pesan dalam percakapan ini?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearChat()
+                        showClearDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Red)
+                ) { Text("Hapus") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -249,7 +273,8 @@ fun PrivateChatScreen(
                             Text(
                                 text = friend.name,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
+                                fontSize = 16.sp,
+                                color = AuroraColors.HeaderInk
                             )
                             Text(
                                 text = when {
@@ -263,7 +288,7 @@ fun PrivateChatScreen(
                                     isTyping -> Color(0xFFFF9800)
                                     isDirectP2pConnected -> Color(0xFF4CAF50)
                                     friend.isOnline -> Color(0xFF2196F3)
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> AuroraColors.HeaderInk.copy(alpha = 0.8f)
                                 }
                             )
                         }
@@ -273,7 +298,8 @@ fun PrivateChatScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali"
+                            contentDescription = "Kembali",
+                            tint = AuroraColors.HeaderInk
                         )
                     }
                 },
@@ -300,11 +326,20 @@ fun PrivateChatScreen(
                             tint = Color(0xFFFFC107)
                         )
                     }
+                    // Clear Chat
+                    IconButton(onClick = { showClearDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = "Bersihkan Chat",
+                            tint = AuroraColors.HeaderInk
+                        )
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = AuroraColors.Glass,
-                    titleContentColor = AuroraColors.Ink,
-                    actionIconContentColor = AuroraColors.Ink
+                    containerColor = AuroraColors.HeaderBg,
+                    titleContentColor = AuroraColors.HeaderInk,
+                    actionIconContentColor = AuroraColors.HeaderInk,
+                    navigationIconContentColor = AuroraColors.HeaderInk
                 )
             )
         }
@@ -483,7 +518,7 @@ fun PrivateChatScreen(
             if (actionMsg != null) {
                 AlertDialog(
                     onDismissRequest = { selectedMessage = null },
-                    containerColor = Color(0xFF13183B),
+                    containerColor = AuroraColors.Bg1,
                     titleContentColor = AuroraColors.Ink,
                     textContentColor = AuroraColors.Ink,
                     shape = RoundedCornerShape(24.dp),
@@ -611,9 +646,13 @@ fun PrivateChatScreen(
                 }
             }
 
-            // Input Row
-            AuroraCard(
-                modifier = Modifier.fillMaxWidth()
+            // Input Row Footer
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = AuroraColors.FooterBg,
+                contentColor = AuroraColors.FooterInk,
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                border = BorderStroke(1.dp, AuroraColors.Line)
             ) {
                 Row(
                     modifier = Modifier
@@ -625,7 +664,7 @@ fun PrivateChatScreen(
                         Icon(
                             imageVector = Icons.Default.CameraAlt,
                             contentDescription = "Lampiran",
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = AuroraColors.FooterInk
                         )
                     }
 
@@ -636,6 +675,12 @@ fun PrivateChatScreen(
                             onTypingChanged(it.isNotEmpty())
                         },
                         placeholder = { Text("Ketik pesan pribadi...") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .padding(end = 8.dp),
@@ -656,7 +701,7 @@ fun PrivateChatScreen(
                             .size(48.dp)
                             .clip(RoundedCornerShape(24.dp))
                             .background(MaterialTheme.colorScheme.primary)
-                ) {
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Kirim",

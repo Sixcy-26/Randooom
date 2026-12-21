@@ -41,8 +41,9 @@ private fun SideDockTab(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val activeColor = AuroraColors.Ink
-    val inactiveColor = AuroraColors.Muted.copy(alpha = 0.65f)
+    val activeColor = AuroraColors.FooterInk
+    val inactiveColor = AuroraColors.FooterInk.copy(alpha = 0.65f)
+    val highlightColor = if (LocalThemePalette.current.hasGradients) AuroraColors.Cyan else AuroraColors.Red
 
     Column(
         modifier = Modifier
@@ -57,7 +58,7 @@ private fun SideDockTab(
             imageVector = icon,
             contentDescription = label,
             modifier = Modifier.size(22.dp),
-            tint = if (selected) AuroraColors.Cyan else inactiveColor
+            tint = if (selected) highlightColor else inactiveColor
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
@@ -73,7 +74,7 @@ private fun SideDockTab(
                 modifier = Modifier
                     .size(4.dp)
                     .clip(CircleShape)
-                    .background(AuroraColors.Cyan)
+                    .background(highlightColor)
             )
         }
     }
@@ -163,16 +164,20 @@ fun AuroraBottomDock(
                 .fillMaxWidth()
                 .height(64.dp),
             shape = RoundedCornerShape(32.dp),
-            color = Color(0x3D0B102B),
+            color = AuroraColors.FooterBg,
             border = BorderStroke(
                 1.dp,
-                Brush.horizontalGradient(
-                    colors = listOf(
-                        AuroraColors.Violet.copy(alpha = 0.45f),
-                        AuroraColors.Cyan.copy(alpha = 0.45f),
-                        AuroraColors.Coral.copy(alpha = 0.45f)
+                if (LocalThemePalette.current.hasGradients) {
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            AuroraColors.Violet.copy(alpha = 0.45f),
+                            AuroraColors.Cyan.copy(alpha = 0.45f),
+                            AuroraColors.Coral.copy(alpha = 0.45f)
+                        )
                     )
-                )
+                } else {
+                    androidx.compose.ui.graphics.SolidColor(AuroraColors.Line)
+                }
             )
         ) {
             Row(
@@ -258,7 +263,12 @@ fun MainScreen(
     onOpenPrivateChat: (PeerUser) -> Unit,
     onOpenSettings: () -> Unit,
     onUpdateStatus: (String) -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    onClearGlobalChat: () -> Unit = {},
+    archivedPrivateChatIds: Set<String> = emptySet(),
+    onArchivePrivateChat: (String) -> Unit = {},
+    onUnarchivePrivateChat: (String) -> Unit = {},
+    onDeletePrivateChat: (String) -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(2) }
     val friends = peers.filter { it.isFriend }
@@ -285,45 +295,27 @@ fun MainScreen(
                                 modifier = Modifier.height(28.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            // Firebase status
+                            // Nostr + WebRTC status
+                            val nostrOnline = isP2pReady
                             Box(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(if (isOnlineConnected) Color(0xFF4CAF50) else Color(0xFFF44336))
+                                    .background(if (nostrOnline) Color(0xFF4CAF50) else Color(0xFFF44336))
                             )
-                            Spacer(modifier = Modifier.width(3.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = if (isOnlineConnected) "Firebase" else "Firebase off",
+                                text = if (nostrOnline) "Online (${connectedPeerIds.size})" else "Offline",
                                 fontSize = 10.sp,
                                 maxLines = 1,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            // P2P status
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isP2pReady) Color(0xFF4CAF50) else Color(0xFFF44336))
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = if (isP2pReady) {
-                                    if (connectedPeerIds.isNotEmpty()) "P2P (${connectedPeerIds.size})" else "P2P"
-                                } else {
-                                    "P2P off"
-                                },
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                color = AuroraColors.HeaderInk.copy(alpha = 0.85f)
                             )
                         }
                         if (currentUser != null) {
                             Text(
                                 text = "${currentUser.fullName} (@${currentUser.username})",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                color = AuroraColors.HeaderInk.copy(alpha = 0.8f)
                             )
                         }
                     }
@@ -343,9 +335,9 @@ fun MainScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = AuroraColors.Glass,
-                    titleContentColor = AuroraColors.Ink,
-                    actionIconContentColor = AuroraColors.Ink
+                    containerColor = AuroraColors.HeaderBg,
+                    titleContentColor = AuroraColors.HeaderInk,
+                    actionIconContentColor = AuroraColors.HeaderInk
                 )
             )
         },
@@ -376,10 +368,14 @@ fun MainScreen(
                     allPeers = peers,
                     connectedPeerIds = connectedPeerIds,
                     privateMessages = privateMessages,
+                    archivedChatIds = archivedPrivateChatIds,
                     onAcceptRequest = onAcceptRequest,
                     onRejectRequest = onRejectRequest,
                     onOpenPrivateChat = onOpenPrivateChat,
-                    onBrowseMembers = { selectedTab = 0 }
+                    onBrowseMembers = { selectedTab = 0 },
+                    onArchiveChat = onArchivePrivateChat,
+                    onUnarchiveChat = onUnarchivePrivateChat,
+                    onDeleteChat = onDeletePrivateChat
                 )
                 2 -> GroupChatScreen(
                     currentUser = currentUser,
@@ -392,7 +388,8 @@ fun MainScreen(
                     onSendPing = onSendGroupPing,
                     onSendAttachment = onSendGroupAttachment,
                     onSendReaction = onSendGroupReaction,
-                    isOnlineConnected = isOnlineConnected
+                    isOnlineConnected = isOnlineConnected,
+                    onClearChat = onClearGlobalChat
                 )
                 3 -> ChatGroupsScreen(
                     groups = chatGroups,

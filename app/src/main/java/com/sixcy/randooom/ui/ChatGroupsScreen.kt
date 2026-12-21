@@ -200,7 +200,7 @@ private fun CreateGroupDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        containerColor = Color(0xFF13183B),
+        containerColor = AuroraColors.Bg1,
         titleContentColor = AuroraColors.Ink,
         textContentColor = AuroraColors.Ink,
         shape = RoundedCornerShape(24.dp),
@@ -333,7 +333,7 @@ private fun InviteToGroupDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        containerColor = Color(0xFF13183B),
+        containerColor = AuroraColors.Bg1,
         titleContentColor = AuroraColors.Ink,
         textContentColor = AuroraColors.Ink,
         shape = RoundedCornerShape(24.dp),

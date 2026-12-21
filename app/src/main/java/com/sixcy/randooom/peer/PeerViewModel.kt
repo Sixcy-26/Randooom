@@ -7,7 +7,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import android.util.Patterns
-import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
@@ -19,6 +18,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
+import com.sixcy.randooom.nostr.NostrNativeClient
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,18 +31,37 @@ import org.json.JSONObject
 /**
  * Hybrid Online + P2P ViewModel:
  * - Server handles online accounts, unique usernames, friends list, and presence discovery.
- * - WebRTC (WebView) handles direct P2P group chat, private chat, ping, typing, and receipts.
+ * - Nostr relays handle chat/signaling; native WebRTC handles calls.
  */
 data class CallUiState(
     val peerId: String = "",
     val peerName: String = "",
     val isVideo: Boolean = false,
-    val status: String = "idle" // outgoing, incoming, connecting, connected, ended
+    val status: String = "idle", // outgoing, incoming, connecting, connected, ended
+    val offerSdp: String? = null
 )
 
-class PeerViewModel(application: Application) : AndroidViewModel(application), PeerBridgeListener {
+class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
-    private var webView: WebView? = null
+    private val nostrClient = NostrNativeClient()
+    private val nostrSigner by lazy { runCatching { com.sixcy.randooom.nostr.NostrSignerManager(getApplication()) }.getOrNull() }
+    val webRtcManager by lazy {
+        com.sixcy.randooom.webrtc.NativeWebRtcCallManager(
+            getApplication(),
+            onLocalSdp = { type, sdp, targetId, video ->
+                val payload = JSONObject().apply { put("sdp", sdp); put("type", type); put("video", video) }.toString()
+                val msg = PeerMessage(type = if (type=="offer") "call_offer" else "call_answer", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = targetId, content = payload)
+                publishViaNostr(msg)
+            },
+            onIce = { candidate, targetId ->
+                val msg = PeerMessage(type = "call_ice", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = targetId, content = candidate)
+                publishViaNostr(msg)
+            },
+            onState = { state -> if (state.contains("connected")) _activeCall.update { it?.copy(status = "connected") } else if (state.contains("failed") || state.contains("closed")) { nativeWebRtcClose() } }
+        )
+    }
+    private fun nativeWebRtcClose() { runCatching { webRtcManager.close() }; _activeCall.value = null }
+    private var nostrStarted = false
     private val prefs: SharedPreferences =
         application.getSharedPreferences("randooom_prefs", Context.MODE_PRIVATE)
     private val db: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
@@ -51,9 +70,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
     private var usersListener: ListenerRegistration? = null
     private var currentUserListener: ListenerRegistration? = null
     private var groupsListener: ListenerRegistration? = null
-    private var globalChatListener: ListenerRegistration? = null
-    private var privateInboxListener: ListenerRegistration? = null
-    private val groupMessageListeners = mutableMapOf<String, ListenerRegistration>()
+
 
     private var cachedRemoteUsers: List<PeerUser> = emptyList()
     private var cachedFriendIds: Set<String> = emptySet()
@@ -97,6 +114,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
     private val _privateMessages = MutableStateFlow<Map<String, List<PeerMessage>>>(emptyMap())
     val privateMessages: StateFlow<Map<String, List<PeerMessage>>> = _privateMessages.asStateFlow()
 
+    private val _archivedPrivateChats = MutableStateFlow<Set<String>>(emptySet())
+    val archivedPrivateChats: StateFlow<Set<String>> = _archivedPrivateChats.asStateFlow()
+
     private val _typingStatus = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val typingStatus: StateFlow<Map<String, Boolean>> = _typingStatus.asStateFlow()
 
@@ -121,22 +141,62 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         _callError.value = null
     }
 
-    fun attachWebView(view: WebView) {
-        this.webView = view
+
+    private fun publishViaNostr(msg: PeerMessage) {
+        try {
+            val signer = nostrSigner
+            val event = if (signer != null) {
+                signer.signAppMessage(msg.toJson(), msg.timestamp / 1000L)
+            } else {
+                JSONObject().apply {
+                    put("id", msg.id)
+                    put("pubkey", _currentUser.value?.id ?: msg.senderId)
+                    put("created_at", msg.timestamp / 1000L)
+                    put("kind", 1)
+                    put("tags", JSONArray().put(JSONArray().put("t").put("randooom")))
+                    put("content", msg.toJson())
+                    put("sig", "")
+                }
+            }
+            nostrClient.publish(event)
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "publishViaNostr failed: ${e.message}")
+        }
     }
 
-    private fun jsArg(value: String): String = JSONObject.quote(value)
-
-    private fun executeJs(script: String) {
-        webView?.post {
-            webView?.evaluateJavascript(script, null)
-        }
+    private fun ensureNostrStarted() {
+        if (nostrStarted) return
+        val user = _currentUser.value ?: return
+        nostrStarted = true
+        nostrClient.addListener(object : NostrNativeClient.Listener {
+            override fun onEvent(relay: String, eventJson: JSONObject) {
+                try {
+                    val content = eventJson.optString("content")
+                    val msg = PeerMessage.parseJson(content) ?: return
+                    processIncomingMessage(msg)
+                } catch (e: Exception) {
+                    Log.w("PeerViewModel", "Nostr event parse error: ${e.message}")
+                }
+            }
+            override fun onRelayState(relay: String, connected: Boolean) {
+                Log.i("PeerViewModel", "Nostr relay $relay connected=$connected")
+                if (connected) {
+                    val wasReady = _isP2pReady.value
+                    _isEngineReady.value = true
+                    _isP2pReady.value = true
+                    if (!wasReady) connectToOnlinePeers()
+                }
+            }
+        })
+        nostrClient.connect()
+        nostrClient.subscribe("randooom-${user.id}", """{"kinds":[1],"#t":["randooom"],"limit":50}""")
+        _isEngineReady.value = true
+        _isP2pReady.value = true
     }
 
     private fun initPeerEngineIfReady() {
         val user = _currentUser.value ?: return
-        if (!_isEngineReady.value) return
-        executeJs("initPeer(${jsArg(user.id)}, ${jsArg(user.fullName)})")
+        ensureNostrStarted()
     }
 
     private fun connectToOnlinePeers() {
@@ -434,6 +494,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                 e.printStackTrace()
             }
         }
+
+        val archived = prefs.getStringSet("archived_private_chats", emptySet()) ?: emptySet()
+        _archivedPrivateChats.value = archived.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
     }
 
     private fun saveChatHistory() {
@@ -452,7 +515,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                 }
                 privateObj.put(friendId, arr)
             }
-            prefs.edit().putString("private_messages", privateObj.toString()).apply()
+            prefs.edit()
+                .putString("private_messages", privateObj.toString())
+                .putStringSet("archived_private_chats", _archivedPrivateChats.value)
+                .apply()
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -580,10 +646,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         // 3. Semua grup yang diikuti pengguna (query array-contains, real-time)
         startGroupsListener(cleanUsername)
 
-        // 4. Hybrid chat fallback/sync via Firebase (agar chat tetap lancar saat P2P belum connect)
-        startGlobalChatListener()
-        startPrivateInboxListener(cleanUsername)
-        syncGroupMessageListeners()
+        // Chat uses Nostr only. Firebase tetap dipakai untuk auth/profil/grup/presence.
     }
 
     private fun stopDirectoryListeners() {
@@ -593,12 +656,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         usersListener = null
         groupsListener?.remove()
         groupsListener = null
-        globalChatListener?.remove()
-        globalChatListener = null
-        privateInboxListener?.remove()
-        privateInboxListener = null
-        groupMessageListeners.values.forEach { it.remove() }
-        groupMessageListeners.clear()
+
     }
 
     /** Dengarkan grup yang memberIds-nya memuat username kita, tanpa mengubah dokumen user lain. */
@@ -618,116 +676,18 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                 groups.forEach { group ->
                     group.memberIds.filter { it != _currentUser.value?.id }.forEach { connectToPeer(it) }
                 }
-                syncGroupMessageListeners()
             }
     }
 
-    private fun startGlobalChatListener() {
-        globalChatListener?.remove()
-        globalChatListener = db.collection("global_chat_messages")
-            .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING)
-            .limit(120)
-            .addSnapshotListener { snapshots, error ->
-                if (error != null) {
-                    Log.w("PeerViewModel", "Global chat listener error: ${error.message}")
-                    return@addSnapshotListener
-                }
-                snapshots?.documentChanges?.forEach { change ->
-                    if (change.type == com.google.firebase.firestore.DocumentChange.Type.ADDED ||
-                        change.type == com.google.firebase.firestore.DocumentChange.Type.MODIFIED
-                    ) {
-                        val msg = PeerMessage.fromMap(change.document.data) ?: return@forEach
-                        processIncomingMessage(msg, fromFirebase = true)
-                    }
-                }
-            }
-    }
+    // Firebase chat listeners removed (Nostr-only chat).
 
-    private fun startPrivateInboxListener(username: String) {
-        privateInboxListener?.remove()
-        privateInboxListener = db.collection("users").document(username.trim().lowercase())
-            .collection("private_inbox")
-            .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING)
-            .limit(200)
-            .addSnapshotListener { snapshots, error ->
-                if (error != null) {
-                    Log.w("PeerViewModel", "Private inbox listener error: ${error.message}")
-                    return@addSnapshotListener
-                }
-                snapshots?.documentChanges?.forEach { change ->
-                    if (change.type == com.google.firebase.firestore.DocumentChange.Type.ADDED ||
-                        change.type == com.google.firebase.firestore.DocumentChange.Type.MODIFIED
-                    ) {
-                        val msg = PeerMessage.fromMap(change.document.data) ?: return@forEach
-                        processIncomingMessage(msg, fromFirebase = true)
-                    }
-                }
-            }
-    }
 
-    private fun syncGroupMessageListeners() {
-        val activeIds = _chatGroups.value.map { it.id }.toSet()
-        val toRemove = groupMessageListeners.keys - activeIds
-        toRemove.forEach { id ->
-            groupMessageListeners.remove(id)?.remove()
-        }
 
-        activeIds.forEach { groupId ->
-            if (groupMessageListeners.containsKey(groupId)) return@forEach
-            val reg = db.collection("groups").document(groupId)
-                .collection("messages")
-                .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING)
-                .limit(120)
-                .addSnapshotListener { snapshots, error ->
-                    if (error != null) {
-                        Log.w("PeerViewModel", "Group chat listener error ($groupId): ${error.message}")
-                        return@addSnapshotListener
-                    }
-                    snapshots?.documentChanges?.forEach { change ->
-                        if (change.type == com.google.firebase.firestore.DocumentChange.Type.ADDED ||
-                            change.type == com.google.firebase.firestore.DocumentChange.Type.MODIFIED
-                        ) {
-                            val msg = PeerMessage.fromMap(change.document.data) ?: return@forEach
-                            processIncomingMessage(msg, fromFirebase = true)
-                        }
-                    }
-                }
-            groupMessageListeners[groupId] = reg
-        }
-    }
+
 
     private fun isPeerDirectlyConnected(peerId: String): Boolean =
         _connectedPeerIds.value.contains(peerId.trim().lowercase())
 
-    private fun publishMessageToFirebase(msg: PeerMessage) {
-        val data = msg.toMap()
-        try {
-            when (msg.type) {
-                "group", "image", "video", "ping", "reaction" -> {
-                    val gid = msg.groupId
-                    if (msg.targetId.isNullOrEmpty() && (gid.isNullOrEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID)) {
-                        db.collection("global_chat_messages").document(msg.id).set(data)
-                    } else if (!gid.isNullOrEmpty()) {
-                        db.collection("groups").document(gid).collection("messages").document(msg.id).set(data)
-                    } else if (!msg.targetId.isNullOrEmpty()) {
-                        // private image/video/ping/reaction fallback via recipient inbox
-                        db.collection("users").document(msg.targetId).collection("private_inbox").document(msg.id).set(data)
-                    }
-                }
-                "private", "receipt" -> {
-                    val target = msg.targetId?.trim()?.lowercase().orEmpty()
-                    if (target.isNotEmpty()) {
-                        db.collection("users").document(target).collection("private_inbox").document(msg.id).set(data)
-                    }
-                }
-                "typing" -> {
-                    // Ephemeral signaling; P2P only to reduce Firestore noise/cost.
-                }
-            }
-        } catch (e: Exception) {
-            Log.w("PeerViewModel", "Failed to publish chat to Firebase: ${e.message}")
-        }
-    }
 
     fun isUsernameAvailable(username: String): Boolean {
         val cleanUsername = username.trim().lowercase()
@@ -1090,7 +1050,6 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         val prevUser = _currentUser.value
         val prevUid = auth.currentUser?.uid
         stopDirectoryListeners()
-        executeJs("destroyPeer()")
         _isP2pReady.value = false
         _connectedPeerIds.value = emptySet()
         _currentUser.value = null
@@ -1229,7 +1188,6 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
     fun connectToPeer(peerId: String) {
         val cleanId = peerId.trim().lowercase()
         if (cleanId.isEmpty() || cleanId == _currentUser.value?.id) return
-        executeJs("connectToPeer(${jsArg(cleanId)})")
     }
 
     private fun flushPendingPrivateMessages(peerId: String) {
@@ -1299,9 +1257,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
 
         // Prioritas P2P; fallback ke Firebase jika P2P offline
         if (_connectedPeerIds.value.isNotEmpty()) {
-            executeJs("sendGroupMessage(${jsArg(msg.toJson())})")
+            publishViaNostr(msg)
         } else {
-            publishMessageToFirebase(msg)
             connectToOnlinePeers()
         }
     }
@@ -1472,10 +1429,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         val allP2pTargets = group.memberIds.filter { it != user.id }.all { connected.contains(it) }
         // Prioritas P2P; fallback ke Firebase jika P2P offline / sebagian peer offline
         if (hasP2pTargets) {
-            executeJs("sendGroupToMembers(${jsArg(membersJson)}, ${jsArg(msg.toJson())})")
+            publishViaNostr(msg)
         }
         if (!hasP2pTargets || !allP2pTargets) {
-            publishMessageToFirebase(msg)
         }
 
         group.memberIds.filterNot { connected.contains(it) }.forEach { connectToPeer(it) }
@@ -1516,9 +1472,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
 
         // Prioritas P2P; fallback ke Firebase jika P2P offline
         if (isPeerDirectlyConnected(cleanTarget)) {
-            executeJs("sendPrivateMessage(${jsArg(cleanTarget)}, ${jsArg(msg.toJson())})")
+            publishViaNostr(msg)
         } else {
-            publishMessageToFirebase(msg)
         }
     }
 
@@ -1547,9 +1502,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
 
         // Prioritas P2P; fallback ke Firebase jika P2P offline
         if (isPeerDirectlyConnected(cleanTarget)) {
-            executeJs("sendPrivateMessage(${jsArg(cleanTarget)}, ${jsArg(msg.toJson())})")
+            publishViaNostr(msg)
         } else {
-            publishMessageToFirebase(msg)
         }
     }
 
@@ -1572,9 +1526,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         applyPrivateReaction(cleanTarget, cleanMsgId, user.id, cleanEmoji)
         // Prioritas P2P; fallback ke Firebase jika P2P offline
         if (isPeerDirectlyConnected(cleanTarget)) {
-            executeJs("sendPrivateMessage(${jsArg(cleanTarget)}, ${jsArg(msg.toJson())})")
+            publishViaNostr(msg)
         } else {
-            publishMessageToFirebase(msg)
         }
     }
 
@@ -1613,9 +1566,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         applyGroupReaction(PeerMessage.GLOBAL_GROUP_ID, msgId, user.id, cleanEmoji)
         // Prioritas P2P; fallback ke Firebase jika P2P offline
         if (_connectedPeerIds.value.isNotEmpty()) {
-            executeJs("sendGroupMessage(${jsArg(msg.toJson())})")
+            publishViaNostr(msg)
         } else {
-            publishMessageToFirebase(msg)
         }
     }
 
@@ -1634,10 +1586,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         val allP2pTargets = group.memberIds.filter { it != user.id }.all { connected.contains(it) }
         // Prioritas P2P; fallback ke Firebase jika P2P offline / sebagian peer offline
         if (hasP2pTargets) {
-            executeJs("sendGroupToMembers(${jsArg(membersJson)}, ${jsArg(msg.toJson())})")
+            publishViaNostr(msg)
         }
         if (!hasP2pTargets || !allP2pTargets) {
-            publishMessageToFirebase(msg)
         }
     }
 
@@ -1664,49 +1615,45 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
 
         // Prioritas P2P; fallback ke Firebase jika P2P offline
         if (isPeerDirectlyConnected(cleanTarget)) {
-            executeJs("sendPrivateMessage(${jsArg(cleanTarget)}, ${jsArg(msg.toJson())})")
+            publishViaNostr(msg)
         } else {
-            publishMessageToFirebase(msg)
         }
     }
 
     fun startCall(targetPeerId: String, video: Boolean) {
         val cleanTarget = targetPeerId.trim().lowercase()
         if (cleanTarget.isEmpty()) return
-        if (webView == null || !_isEngineReady.value) {
-            _callError.value = "Engine P2P belum siap atau belum terhubung. Mohon tunggu beberapa saat dan coba lagi."
-            return
-        }
         if (_activeCall.value != null) return
         val name = _peers.value.firstOrNull { it.id == cleanTarget }?.fullName ?: cleanTarget
         _activeCall.value = CallUiState(peerId = cleanTarget, peerName = name, isVideo = video, status = "outgoing")
-        executeJs("startCall(${jsArg(cleanTarget)}, ${if (video) "true" else "false"})")
+        com.sixcy.randooom.telecom.TelecomHelper.placeOutgoingCall(getApplication(), name)
+        webRtcManager.startCall(cleanTarget, video)
     }
 
     fun acceptIncomingCall() {
         val call = _activeCall.value ?: return
-        if (webView == null) {
-            _onlineError.value = "Engine panggilan belum siap. Coba lagi."
-            com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
-            _activeCall.value = null
-            return
-        }
         com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
         _activeCall.value = call.copy(status = "connecting")
-        executeJs("acceptCall(${if (call.isVideo) "true" else "false"})")
+        val offerSdp = call.offerSdp ?: return
+        webRtcManager.acceptOffer(call.peerId, offerSdp, call.isVideo)
     }
 
     fun rejectIncomingCall() {
         val call = _activeCall.value ?: return
         com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
-        executeJs("rejectCall()")
-        _activeCall.value = null
+        val msg = PeerMessage(type = "call_reject", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = call.peerId, content = "rejected")
+        publishViaNostr(msg)
+        runCatching { webRtcManager.close() }; _activeCall.value = null
     }
 
     fun endCall() {
+        val call = _activeCall.value
         com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
-        executeJs("endCall()")
-        _activeCall.value = null
+        if (call != null) {
+            val msg = PeerMessage(type = "call_end", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = call.peerId, content = "")
+            publishViaNostr(msg)
+        }
+        runCatching { webRtcManager.close() }; _activeCall.value = null
     }
 
     fun sendTypingStatus(targetPeerId: String, isTyping: Boolean) {
@@ -1722,13 +1669,27 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
             content = "",
             isTyping = isTyping
         )
-        executeJs("sendPrivateMessage(${jsArg(cleanTarget)}, ${jsArg(msg.toJson())})")
+        publishViaNostr(msg)
     }
 
     fun markMessagesAsRead(friendId: String) {
         val user = _currentUser.value ?: return
         val cleanFriendId = friendId.trim().lowercase()
         if (cleanFriendId.isEmpty()) return
+
+        var changed = false
+        _privateMessages.update { current ->
+            val key = current.keys.firstOrNull { it.equals(cleanFriendId, ignoreCase = true) } ?: cleanFriendId
+            val list = current[key] ?: return@update current
+            val newList = list.map { msg ->
+                if (msg.senderId.equals(cleanFriendId, ignoreCase = true) && msg.msgStatus != "read") {
+                    changed = true
+                    msg.copy(msgStatus = "read")
+                } else msg
+            }
+            if (!changed) current else current + (key to newList)
+        }
+        if (changed) saveChatHistory()
 
         val receiptMsg = PeerMessage(
             type = "receipt",
@@ -1738,12 +1699,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
             content = "",
             msgStatus = "read"
         )
-        // Prioritas P2P; fallback ke Firebase jika P2P offline
-        if (isPeerDirectlyConnected(cleanFriendId)) {
-            executeJs("sendPrivateMessage(${jsArg(cleanFriendId)}, ${jsArg(receiptMsg.toJson())})")
-        } else {
-            publishMessageToFirebase(receiptMsg)
-        }
+        publishViaNostr(receiptMsg)
     }
 
     fun markGroupMessagesAsRead(groupId: String) {
@@ -1872,20 +1828,66 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         }
     }
 
+    fun clearGlobalChat() {
+        _groupMessages.value = emptyList()
+        saveChatHistory()
+    }
+
+    fun clearGroupChat(groupId: String) {
+        _groupChatMessages.update { current ->
+            val updated = current.toMutableMap()
+            updated[groupId] = emptyList()
+            updated
+        }
+        saveGroupChatHistory()
+    }
+
+    fun clearPrivateChat(friendId: String) {
+        val clean = friendId.trim().lowercase()
+        _privateMessages.update { current ->
+            val updated = current.toMutableMap()
+            updated[clean] = emptyList()
+            updated
+        }
+        _archivedPrivateChats.update { it - clean }
+        saveChatHistory()
+    }
+
+    fun archivePrivateChat(friendId: String) {
+        val clean = friendId.trim().lowercase()
+        if (clean.isEmpty()) return
+        _archivedPrivateChats.update { it + clean }
+        saveChatHistory()
+    }
+
+    fun unarchivePrivateChat(friendId: String) {
+        val clean = friendId.trim().lowercase()
+        _archivedPrivateChats.update { it - clean }
+        saveChatHistory()
+    }
+
+    fun clearAllChats() {
+        _groupMessages.value = emptyList()
+        _groupChatMessages.value = emptyMap()
+        _privateMessages.value = emptyMap()
+        saveChatHistory()
+        saveGroupChatHistory()
+    }
+
     // --- PeerBridgeListener callbacks (invoked on JS bridge thread) ---
 
-    override fun onEngineReady() {
+    private fun onEngineReady() {
         _isEngineReady.value = true
         initPeerEngineIfReady()
     }
 
-    override fun onPeerOpened(peerId: String, name: String) {
+    private fun onPeerOpened(peerId: String, name: String) {
         _isP2pReady.value = true
         _onlineError.value = null
         connectToOnlinePeers()
     }
 
-    override fun onPeerDiscovered(peerId: String, name: String) {
+    private fun onPeerDiscovered(peerId: String, name: String) {
         val cleanId = peerId.trim().lowercase()
         if (cleanId.isEmpty() || cleanId == _currentUser.value?.id) return
 
@@ -1908,7 +1910,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         mergePeersAndFriends()
     }
 
-    override fun onConnectionStatusChanged(peerId: String, isConnected: Boolean) {
+    private fun onConnectionStatusChanged(peerId: String, isConnected: Boolean) {
         val cleanId = peerId.trim().lowercase()
         _connectedPeerIds.update { current ->
             if (isConnected) current + cleanId else current - cleanId
@@ -1948,29 +1950,62 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
             "ping" -> msg.content
             else -> if (isGroup) "${msg.senderName}: ${msg.content}" else msg.content
         }
+        val chatId = if (isGroup) (msg.groupId ?: PeerMessage.GLOBAL_GROUP_ID) else msg.senderId
         com.sixcy.randooom.notif.ChatNotifications.showMessageNotification(
             getApplication(),
             key = if (isGroup) "group_${msg.groupId ?: "global"}_${msg.id}" else "dm_${msg.senderId}_${msg.id}",
             title = title,
             body = body,
             type = type,
-            isPing = isPing
+            isPing = isPing,
+            chatId = chatId
         )
     }
 
-    override fun onMessageReceived(jsonStr: String) {
+    private fun onMessageReceived(jsonStr: String) {
         val msg = PeerMessage.parseJson(jsonStr) ?: return
-        processIncomingMessage(msg, fromFirebase = false)
+        processIncomingMessage(msg)
     }
 
-    private fun processIncomingMessage(msg: PeerMessage, fromFirebase: Boolean) {
+
+    private fun processIncomingMessage(msg: PeerMessage) {
         val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
         val senderId = msg.senderId.trim().lowercase()
         val isFromSelf = senderId.isNotEmpty() && senderId == myId
 
         when (msg.type) {
-            "reaction" -> {
+            "call_offer" -> {
                 if (isFromSelf) return
+                val payload = runCatching { JSONObject(msg.content) }.getOrNull()
+                val sdp = payload?.optString("sdp").orEmpty()
+                val isVideo = payload?.optBoolean("video", false) ?: false
+                val name = _peers.value.firstOrNull { it.id == senderId }?.fullName ?: senderId
+                _activeCall.value = CallUiState(peerId = senderId, peerName = name, isVideo = isVideo, status = "incoming", offerSdp = sdp)
+        com.sixcy.randooom.telecom.TelecomHelper.addIncomingCall(getApplication(), name, isVideo)
+            }
+            "call_answer" -> {
+                if (isFromSelf) return
+                val payload = runCatching { JSONObject(msg.content) }.getOrNull()
+                val sdp = payload?.optString("sdp").orEmpty()
+                if (sdp.isNotBlank()) {
+                    webRtcManager.setRemoteAnswer(sdp)
+                    _activeCall.update { it?.copy(status = "connected") }
+                }
+            }
+            "call_ice" -> {
+                if (isFromSelf) return
+                val cand = runCatching { JSONObject(msg.content) }.getOrNull()
+                val c = cand?.optString("candidate").orEmpty().ifBlank { msg.content }
+                if (c.isNotBlank()) webRtcManager.addIce(c, cand?.optString("sdpMid","0") ?: "0", cand?.optInt("sdpMLineIndex",0) ?: 0)
+            }
+            "call_reject", "call_end" -> {
+                if (isFromSelf) return
+                runCatching { webRtcManager.close() }; _activeCall.value = null
+            }
+            "reaction" -> {
+                if (isFromSelf) {
+                    return
+                }
                 val targetMsgId = msg.replyToId ?: return
                 val isGroupReaction = msg.targetId.isNullOrEmpty()
                 if (isGroupReaction) {
@@ -1982,7 +2017,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                 }
             }
             "group", "image", "video", "ping" -> {
-                if (isFromSelf) return
+                if (isFromSelf) {
+                    return
+                }
                 val gid = msg.groupId
                 val isGroupMsg = msg.targetId.isNullOrEmpty() && (msg.type == "group" || msg.type == "image" || msg.type == "video" || msg.type == "ping")
                 if (isGroupMsg) {
@@ -2021,15 +2058,16 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                         // Prioritas P2P; fallback ke Firebase jika P2P offline
                         val receipt = PeerMessage(type = "receipt", senderId = myId, senderName = "", targetId = friendId, content = msg.id, msgStatus = "delivered")
                         if (isPeerDirectlyConnected(friendId)) {
-                            executeJs("sendPrivateMessage(${jsArg(friendId)}, ${jsArg(receipt.toJson())})")
+                            publishViaNostr(receipt)
                         } else {
-                            publishMessageToFirebase(receipt)
                         }
                     }
                 }
             }
             "private" -> {
-                if (isFromSelf) return
+                if (isFromSelf) {
+                    return
+                }
                 val friendId = senderId
                 if (friendId.isEmpty()) return
                 val isNew = (_privateMessages.value[friendId] ?: emptyList()).none { it.id == msg.id }
@@ -2049,14 +2087,15 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
                         msgStatus = "delivered"
                     )
                     if (isPeerDirectlyConnected(friendId)) {
-                        executeJs("sendPrivateMessage(${jsArg(friendId)}, ${jsArg(receipt.toJson())})")
+                        publishViaNostr(receipt)
                     } else {
-                        publishMessageToFirebase(receipt)
                     }
                 }
             }
             "typing" -> {
-                if (isFromSelf) return
+                if (isFromSelf) {
+                    return
+                }
                 val friendId = senderId
                 if (friendId.isEmpty()) return
                 _typingStatus.update { map ->
@@ -2088,7 +2127,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
             }
         }
     }
-    override fun onError(errorType: String, message: String) {
+    private fun onError(errorType: String, message: String) {
         if (errorType == "disconnected" || errorType == "network") {
             _isP2pReady.value = false
         }
@@ -2104,7 +2143,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         }
     }
 
-    override fun onIncomingCall(peerId: String, isVideo: Boolean) {
+    private fun onIncomingCall(peerId: String, isVideo: Boolean) {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             val name = _peers.value.firstOrNull { it.id == peerId }?.fullName ?: peerId
             _activeCall.value = CallUiState(peerId = peerId, peerName = name, isVideo = isVideo, status = "incoming")
@@ -2116,7 +2155,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
         }
     }
 
-    override fun onCallState(peerId: String, state: String, isVideo: Boolean) {
+    private fun onCallState(peerId: String, state: String, isVideo: Boolean) {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             when (state) {
                 "ended" -> {
@@ -2152,12 +2191,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application), P
     override fun onCleared() {
         super.onCleared()
         stopDirectoryListeners()
-        executeJs("destroyPeer()")
-        webView = null
     }
 }
-
-
 
 
 

@@ -1,0 +1,78 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Randooom Nostr Engine</title>
+  <style>body{background:#111;color:#eee;font-family:sans-serif;padding:12px}#s{font-size:12px;white-space:pre-wrap}</style>
+</head>
+<body>
+<div id="s">Nostr engine loading...</div>
+<script type="module">
+import { generateSecretKey, getPublicKey, finalizeEvent, nip19, SimplePool } from 'https://esm.sh/nostr-tools@2.10.4';
+
+const statusEl = document.getElementById('s');
+const log = (...a)=>{ console.log('[nostr]',...a); statusEl.textContent = a.join(' '); };
+const pool = new SimplePool();
+const relays = (window.RANDOOM_NOSTR_RELAYS && Array.isArray(window.RANDOOM_NOSTR_RELAYS) && window.RANDOOM_NOSTR_RELAYS.length)
+  ? window.RANDOOM_NOSTR_RELAYS
+  : ['wss://relay.damus.io','wss://nos.lol','wss://relay.nostr.band'];
+
+function bytesToHex(bytes){ return Array.from(bytes).map(b=>b.toString(16).padStart(2,'0')).join(''); }
+function hexToBytes(hex){ const out=new Uint8Array(hex.length/2); for(let i=0;i<out.length;i++) out[i]=parseInt(hex.substr(i*2,2),16); return out; }
+
+let skHex = localStorage.getItem('randooom_nostr_sk_hex');
+let sk;
+if (skHex) {
+  sk = hexToBytes(skHex);
+} else {
+  sk = generateSecretKey();
+  skHex = bytesToHex(sk);
+  localStorage.setItem('randooom_nostr_sk_hex', skHex);
+}
+const pk = getPublicKey(sk);
+const npub = nip19.npubEncode(pk);
+
+window.Nostr = {
+  getPublicKey: () => pk,
+  getNpub: () => npub,
+  publishGlobal: async (content, name='anon') => {
+    const ev = finalizeEvent({
+      kind: 1,
+      created_at: Math.floor(Date.now()/1000),
+      tags: [['t','randooom']],
+      content: JSON.stringify({ name, content })
+    }, sk);
+    await Promise.any(pool.publish(relays, ev));
+    return ev.id;
+  },
+  subscribeGlobal: (onEvent) => {
+    return pool.subscribeMany(relays, [{ kinds:[1], '#t':['randooom'], limit: 50 }], {
+      onevent(ev) {
+        try {
+          const payload = JSON.parse(ev.content);
+          onEvent({ id: ev.id, pubkey: ev.pubkey, name: payload.name || 'nostr', content: payload.content || ev.content, created_at: ev.created_at });
+        } catch {
+          onEvent({ id: ev.id, pubkey: ev.pubkey, name: 'nostr', content: ev.content, created_at: ev.created_at });
+        }
+      }
+    });
+  }
+};
+
+window.initNostr = async function() {
+  log('Nostr ready. npub=' + npub.slice(0,18) + '...');
+  try { window.AndroidBridge && window.AndroidBridge.onNostrReady(pk, npub); } catch(e) {}
+  window.Nostr.subscribeGlobal((msg) => {
+    try { window.AndroidBridge && window.AndroidBridge.onNostrMessage(JSON.stringify(msg)); } catch(e) { console.error(e); }
+  });
+};
+window.publishNostrGlobal = async function(content, name) {
+  try { return await window.Nostr.publishGlobal(content, name || 'anon'); }
+  catch(e){ console.error(e); throw e; }
+};
+
+log('Nostr engine loaded');
+</script>
+</body>
+</html>

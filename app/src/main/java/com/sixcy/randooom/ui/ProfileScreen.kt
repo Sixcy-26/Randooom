@@ -32,15 +32,9 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit,
     onLogout: () -> Unit
 ) {
-    val firebaseColor = if (isOnlineConnected) Color(0xFF4CAF50) else Color(0xFFF44336)
-    val firebaseText = if (isOnlineConnected) "Firebase: Online" else "Firebase: Offline"
-    val p2pColor = if (isP2pReady) Color(0xFF4CAF50) else Color(0xFFF44336)
-    val p2pText = if (isP2pReady) {
-        val n = connectedPeerIds.size
-        if (n > 0) "P2P: Online ($n peer)" else "P2P: Online"
-    } else {
-        "P2P: Offline"
-    }
+    val nostrOnline = isP2pReady
+    val statusColor = if (nostrOnline) Color(0xFF4CAF50) else Color(0xFFF44336)
+    val statusText = if (nostrOnline) "Online" else "Offline"
 
     Column(
         modifier = Modifier
@@ -94,30 +88,14 @@ fun ProfileScreen(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(firebaseColor)
+                            .background(statusColor)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = firebaseText,
+                        text = statusText,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = firebaseColor
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(p2pColor)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = p2pText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = p2pColor
+                        color = statusColor
                     )
                 }
             }

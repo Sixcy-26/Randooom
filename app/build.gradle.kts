@@ -11,10 +11,10 @@ android {
 
     defaultConfig {
         applicationId = "com.sixcy.randooom"
-        minSdk = 23
+        minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "2.0.7"
+        versionCode = 9
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -66,6 +66,11 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.navigation:navigation-compose:2.7.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
+
+    // Nostr + WebRTC (native)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("io.getstream:stream-webrtc-android:1.3.8")
+    implementation("com.vitorpamplona.quartz:quartz-android:1.04.1")
 
     // Firebase BoM & SDKs
     implementation(platform("com.google.firebase:firebase-bom:33.9.0"))

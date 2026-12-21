@@ -97,6 +97,28 @@ object ChatNotifications {
         }
     }
 
+    fun isChatMuted(context: Context, chatId: String): Boolean =
+        prefs(context).getBoolean("mute_chat_$chatId", false)
+
+    fun setChatMuted(context: Context, chatId: String, muted: Boolean) {
+        prefs(context).edit().putBoolean("mute_chat_$chatId", muted).apply()
+    }
+
+    fun isChatVibrateEnabled(context: Context, chatId: String, default: Boolean): Boolean =
+        if (prefs(context).contains("vibrate_chat_$chatId")) prefs(context).getBoolean("vibrate_chat_$chatId", default)
+        else default
+
+    fun setChatVibrateEnabled(context: Context, chatId: String, enabled: Boolean) {
+        prefs(context).edit().putBoolean("vibrate_chat_$chatId", enabled).apply()
+    }
+
+    fun getChatRingtoneUri(context: Context, chatId: String): String =
+        prefs(context).getString("ringtone_chat_$chatId", "") ?: ""
+
+    fun setChatRingtoneUri(context: Context, chatId: String, uri: String) {
+        prefs(context).edit().putString("ringtone_chat_$chatId", uri).apply()
+    }
+
     fun setVibrationEnabled(context: Context, type: String, enabled: Boolean) {
         val p = prefs(context)
         if (type == "calls") {
@@ -313,14 +335,21 @@ object ChatNotifications {
         }
     }
 
-    fun playMessageSound(context: Context, type: String = "private", isPing: Boolean = false) {
+    fun playMessageSound(context: Context, type: String = "private", isPing: Boolean = false, chatId: String = "") {
         val t = normalizeType(type)
-        if (isMuted(context, t)) return
-        if (isVibrationEnabled(context, t)) {
+        val chatMuted = chatId.isNotBlank() && isChatMuted(context, chatId)
+        if (isMuted(context, t) || chatMuted) return
+        val vibrate = if (chatId.isNotBlank() && prefs(context).contains("vibrate_chat_$chatId")) isChatVibrateEnabled(context, chatId, isVibrationEnabled(context, t)) else isVibrationEnabled(context, t)
+        if (vibrate) {
             val pattern = if (isPing) longArrayOf(0, 200, 100, 200, 100, 400) else longArrayOf(0, 200)
             vibrateDevice(context, pattern)
         }
-        val uri = resolveSoundUri(context, t) ?: return
+        val custom = if (chatId.isNotBlank()) getChatRingtoneUri(context, chatId) else ""
+        val uri = when {
+            custom == "none" -> null
+            custom.isNotBlank() -> runCatching { Uri.parse(custom) }.getOrNull()
+            else -> resolveSoundUri(context, t)
+        } ?: return
         try {
             val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -375,15 +404,17 @@ object ChatNotifications {
         title: String,
         body: String,
         type: String = "private",
-        isPing: Boolean = false
+        isPing: Boolean = false,
+        chatId: String = ""
     ) {
         ensureChannels(context)
         val t = normalizeType(type)
-        val muted = isMuted(context, t)
+        val chatMuted = chatId.isNotBlank() && isChatMuted(context, chatId)
+        val muted = isMuted(context, t) || chatMuted
 
         // Saat app di foreground, tetap bunyikan notifikasi / getarkan (tanpa spam tray)
         if (isAppInForeground) {
-            if (!muted) playMessageSound(context, t, isPing)
+            if (!muted) playMessageSound(context, t, isPing, chatId)
             return
         }
 
@@ -408,8 +439,17 @@ object ChatNotifications {
             .setContentIntent(pending)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
 
-        val soundUri = resolveSoundUri(context, t)
-        val vibrate = isVibrationEnabled(context, t)
+        val custom = if (chatId.isNotBlank()) getChatRingtoneUri(context, chatId) else ""
+        val soundUri = when {
+            custom == "none" -> null
+            custom.isNotBlank() -> runCatching { Uri.parse(custom) }.getOrNull()
+            else -> resolveSoundUri(context, t)
+        }
+        val vibrate = if (chatId.isNotBlank() && prefs(context).contains("vibrate_chat_$chatId")) {
+            isChatVibrateEnabled(context, chatId, isVibrationEnabled(context, t))
+        } else {
+            isVibrationEnabled(context, t)
+        }
         if (muted || soundUri == null) {
             builder.setSilent(true)
             builder.setPriority(NotificationCompat.PRIORITY_LOW)

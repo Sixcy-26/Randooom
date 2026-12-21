@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -75,7 +76,8 @@ fun GroupChatScreen(
     onSendMessage: (String, String?, String?, String?) -> Unit,
     onSendPing: () -> Unit,
     onSendAttachment: (String, String) -> Unit = { _, _ -> },
-    onSendReaction: (String, String) -> Unit = { _, _ -> }
+    onSendReaction: (String, String) -> Unit = { _, _ -> },
+    onClearChat: () -> Unit = {}
 ) {
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -231,12 +233,37 @@ fun GroupChatScreen(
         }
     }
 
+    var showClearDialog by remember { mutableStateOf(false) }
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("Bersihkan Chat", fontWeight = FontWeight.Bold) },
+            text = { Text("Hapus semua pesan dalam chat ini?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearChat()
+                        showClearDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Red)
+                ) { Text("Hapus") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxSize()
     ) {
-        // Top Banner / Status
-        AuroraCard(
-            modifier = Modifier.fillMaxWidth()
+        // Top Banner Header
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = AuroraColors.HeaderBg,
+            contentColor = AuroraColors.HeaderInk,
+            shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
+            border = BorderStroke(1.dp, AuroraColors.Line)
         ) {
             Row(
                 modifier = Modifier
@@ -249,7 +276,8 @@ fun GroupChatScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali"
+                            contentDescription = "Kembali",
+                            tint = AuroraColors.HeaderInk
                         )
                     }
                     Spacer(modifier = Modifier.width(4.dp))
@@ -259,19 +287,29 @@ fun GroupChatScreen(
                         text = groupName,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                        color = AuroraColors.HeaderInk
                     )
                     Text(
-                        text = "Firebase:  | P2P:  () |  user online",
+                        text = if (isP2pReady) "Online" else "Offline",
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                        color = AuroraColors.HeaderInk.copy(alpha = 0.8f)
                     )
                 }
-                Text(
-                    text = "@${currentUser?.username ?: "..."}",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "@${currentUser?.username ?: "..."}",
+                        fontSize = 12.sp,
+                        color = AuroraColors.HeaderInk.copy(alpha = 0.8f)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    IconButton(onClick = { showClearDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = "Bersihkan Chat",
+                            tint = AuroraColors.HeaderInk
+                        )
+                    }
+                }
             }
         }
 
@@ -521,7 +559,7 @@ fun GroupChatScreen(
         if (actionMsg != null) {
             AlertDialog(
                 onDismissRequest = { selectedMessage = null },
-                containerColor = Color(0xFF13183B),
+                containerColor = AuroraColors.Bg1,
                 titleContentColor = AuroraColors.Ink,
                 textContentColor = AuroraColors.Ink,
                 shape = RoundedCornerShape(24.dp),
@@ -658,9 +696,13 @@ fun GroupChatScreen(
             )
         }
 
-        // Bottom Input Row
-        AuroraCard(
-            modifier = Modifier.fillMaxWidth()
+        // Bottom Input Row Footer
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = AuroraColors.FooterBg,
+            contentColor = AuroraColors.FooterInk,
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            border = BorderStroke(1.dp, AuroraColors.Line)
         ) {
             Row(
                 modifier = Modifier
@@ -672,7 +714,7 @@ fun GroupChatScreen(
                     Icon(
                         imageVector = Icons.Default.CameraAlt,
                         contentDescription = "Kamera / Galeri",
-                        tint = AuroraColors.Cyan
+                        tint = AuroraColors.FooterInk
                     )
                 }
 
@@ -688,6 +730,12 @@ fun GroupChatScreen(
                     value = inputText,
                     onValueChange = { inputText = it },
                     placeholder = { Text("Chat Randooom...") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 8.dp),

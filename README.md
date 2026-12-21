@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 <!-- Ganti dengan path file logo / banner yang kamu unggah ke repo -->
 <!-- <img src="assets/app_header.png" alt="Randooom Banner" width="100%" /> -->
@@ -36,6 +36,14 @@
 - **Auto Cek Update + Notifikasi:** Aplikasi mengecek update dari GitHub Releases (saat dibuka/kembali ke foreground dan berkala saat service aktif), lalu menampilkan notifikasi jika ada versi baru.
 - **Cek Update Manual:** Tombol cek update di halaman Pengaturan.
 
+## Pembaruan v2.1.0
+
+- Migrasi transport chat ke **Nostr native** (WebSocket relay) + signaling/call **WebRTC native** (GetStream).
+- Dukungan Firebase untuk chat dimatikan (Firebase tetap untuk auth/profil/presence/metadata grup).
+- Penambahan Android Telecom (self-managed call), foreground keep-alive, dan pengaturan optimasi baterai.
+- Settings dirapikan (sub-screen per kategori) + pengaturan notifikasi per chat (silent/getar/nada).
+- Perbaikan badge chat pribadi tidak hilang setelah chat dibuka.
+- Optimasi RAM/CPU (cleanup WebRTC resources, capture lebih ringan, throttle koneksi Nostr).
 ## Pembaruan v2.0.7
 
 - **Pilihan Tema Aplikasi:** Tambah pengaturan tema di menu Pengaturan (Mods Solid default, Aurora Cyberpunk, Midnight Solid) dengan preferensi tema yang tersimpan dan langsung diterapkan.
@@ -127,3 +135,4 @@ Dikembangkan oleh **Muhammad Andhika Widyatna (Sixcy)**.
 ---
 
 Jika kamu menemukan bug atau punya saran fitur, silakan buka **Issue** di repositori ini.
+

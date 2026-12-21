@@ -39,7 +39,7 @@ fun MembersScreen(
     if (showStatusDialog && currentUser != null) {
         AlertDialog(
             onDismissRequest = { showStatusDialog = false },
-            containerColor = Color(0xFF13183B),
+            containerColor = AuroraColors.Bg1,
             titleContentColor = AuroraColors.Ink,
             textContentColor = AuroraColors.Ink,
             shape = RoundedCornerShape(24.dp),
@@ -112,7 +112,7 @@ fun MembersScreen(
                     val isP2pConnected = connectedPeerIds.contains(selected.id)
                     Text(
                         text = when {
-                            isP2pConnected -> "Terhubung langsung"
+                            isP2pConnected -> "Online P2P"
                             selected.isOnline -> "Online"
                             else -> "Offline"
                         },
@@ -305,7 +305,7 @@ fun MembersScreen(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     val connectionText = when {
-                                        isP2pConnected -> "Terhubung langsung"
+                                        isP2pConnected -> "Online P2P"
                                         peer.isOnline -> "Online"
                                         else -> "Offline"
                                     }

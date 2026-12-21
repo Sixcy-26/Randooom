@@ -44,7 +44,7 @@ fun GoogleUsernameDialog(
 
     AlertDialog(
         onDismissRequest = {},
-        containerColor = Color(0xFF13183B),
+        containerColor = AuroraColors.Bg1,
         titleContentColor = AuroraColors.Ink,
         textContentColor = AuroraColors.Muted,
         shape = RoundedCornerShape(24.dp),
