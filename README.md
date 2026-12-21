@@ -33,6 +33,12 @@
 - **Backup & Restore Chat:** Simpan dan pulihkan riwayat chat ke/dari file JSON.
 - **Update Wajib:** Cek update saat app dibuka; jika ada versi baru user diarahkan update (download & install APK dari screen update).
 
+## Pembaruan v2.1.2
+
+- **Notifikasi per kategori:** ganti pengaturan per-chat menjadi kategori **Chat pribadi, Chat grup, Chat global, CUY!!, Telepon, Video call** (silent/getar/ganti nada).
+- **Nada panggilan terpisah:** telepon suara dan video call punya pengaturan nada dering sendiri.
+- **Notifikasi background/tray:** perbaiki deteksi foreground/background agar notifikasi chat private/grup tetap muncul saat app di luar aplikasi; notifikasi tray menampilkan isi chat masuk.
+
 ## Pembaruan v2.1.1
 
 - **Fix pengiriman pesan Nostr:** perbaiki kasus “online tapi tidak bisa kirim pesan” (status online sekarang mengikuti koneksi relay Nostr yang benar-benar aktif, auto-reconnect + queue publish saat relay putus).
