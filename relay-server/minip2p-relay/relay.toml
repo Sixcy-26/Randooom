@@ -1,0 +1,18 @@
+﻿# Minimal minip2p relay config (single-node)
+# For full mesh/public setup see: https://github.com/deepso7/minip2p/tree/main/infra/relay
+
+[relay]
+listen = [
+  "/ip4/0.0.0.0/udp/19876/quic-v1",
+  "/ip4/0.0.0.0/tcp/19876"
+]
+
+# Set your public domain/IP announce addresses (recommended for public relay)
+# announce = [
+#   "/dns4/relay.example.com/udp/19876/quic-v1",
+#   "/dns4/relay.example.com/tcp/19876"
+# ]
+
+[identity]
+# key file will be mounted at /var/lib/minip2p-relay/identity.key
+path = "/var/lib/minip2p-relay/identity.key"

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -78,7 +79,8 @@ fun PrivateChatScreen(
     onMarkAsRead: () -> Unit,
     onStartCall: (Boolean) -> Unit = {},
     onSendAttachment: (String, String) -> Unit = { _, _ -> },
-    onClearChat: () -> Unit = {}
+    onClearChat: () -> Unit = {},
+    onBlockUser: () -> Unit = {}
 ) {
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -237,6 +239,20 @@ fun PrivateChatScreen(
     }
 
     var showClearDialog by remember { mutableStateOf(false) }
+    var showBlockDialog by remember { mutableStateOf(false) }
+    if (showBlockDialog) {
+        AlertDialog(
+            onDismissRequest = { showBlockDialog = false },
+            title = { Text("Blokir Teman", fontWeight = FontWeight.Bold) },
+            text = { Text("Blokir ${friend.fullName}? Dia akan hilang dari daftar teman dan tidak bisa mengirim pesan ke Anda.") },
+            confirmButton = {
+                Button(onClick = { showBlockDialog = false; onBlockUser() }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
+                    Text("Blokir")
+                }
+            },
+            dismissButton = { TextButton(onClick = { showBlockDialog = false }) { Text("Batal") } }
+        )
+    }
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
@@ -327,6 +343,13 @@ fun PrivateChatScreen(
                         )
                     }
                     // Clear Chat
+                    IconButton(onClick = { showBlockDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Block,
+                            contentDescription = "Blokir",
+                            tint = AuroraColors.Coral
+                        )
+                    }
                     IconButton(onClick = { showClearDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.DeleteSweep,

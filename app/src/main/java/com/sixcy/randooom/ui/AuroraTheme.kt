@@ -393,9 +393,9 @@ fun AuroraSectionTitle(title: String, subtitle: String? = null) {
 fun AuroraMessageBubble(
     isOutgoing: Boolean,
     text: String,
+    modifier: Modifier = Modifier,
     time: String? = null,
-    msgStatus: String = "sent", // "sent", "delivered", "read"
-    modifier: Modifier = Modifier
+    msgStatus: String = "sent" // "sent", "delivered", "read"
 ) {
     val palette = LocalThemePalette.current
     val shape = RoundedCornerShape(

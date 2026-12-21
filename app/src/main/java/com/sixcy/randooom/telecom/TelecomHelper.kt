@@ -1,38 +1,35 @@
 ﻿package com.sixcy.randooom.telecom
 
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
-import android.graphics.Color
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.telecom.PhoneAccount
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
-import androidx.annotation.RequiresApi
+import androidx.core.graphics.toColorInt
 
 object TelecomHelper {
     private const val ACCOUNT_ID = "randooom_calls"
 
+    @SuppressLint("MissingPermission")
     fun registerPhoneAccount(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val tm = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
         val handle = getHandle(context)
         val account = PhoneAccount.builder(handle, "Randooom Calls")
             .setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)
-            .setHighlightColor(Color.parseColor("#7C5CFC"))
+            .setHighlightColor("#7C5CFC".toColorInt())
             .addSupportedUriScheme(PhoneAccount.SCHEME_SIP)
             .build()
         runCatching { tm.registerPhoneAccount(account) }
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
     fun getHandle(context: Context): PhoneAccountHandle {
         return PhoneAccountHandle(ComponentName(context, RandooomConnectionService::class.java), ACCOUNT_ID)
     }
 
     fun addIncomingCall(context: Context, peerName: String, video: Boolean) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val tm = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
         val extras = Bundle().apply {
             putString("peer_name", peerName)
@@ -41,13 +38,22 @@ object TelecomHelper {
         runCatching { tm.addNewIncomingCall(getHandle(context), extras) }
     }
 
+    @SuppressLint("MissingPermission")
     fun placeOutgoingCall(context: Context, peerName: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val tm = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
         val extras = Bundle().apply {
             putString("peer_name", peerName)
             putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, getHandle(context))
         }
         runCatching { tm.placeCall(Uri.fromParts("sip", peerName, null), extras) }
+    }
+
+    fun endConnection() {
+        runCatching {
+            val conn = RandooomConnectionService.currentConnection ?: return
+            conn.setDisconnected(android.telecom.DisconnectCause(android.telecom.DisconnectCause.LOCAL))
+            conn.destroy()
+            RandooomConnectionService.currentConnection = null
+        }
     }
 }

@@ -1,0 +1,12 @@
+﻿services:
+  minip2p-relay:
+    image: ghcr.io/deepso7/minip2p-relay:latest
+    container_name: minip2p-relay
+    restart: unless-stopped
+    ports:
+      - "19876:19876/udp"
+      - "19876:19876/tcp"
+    volumes:
+      - ./relay.toml:/etc/minip2p-relay/relay.toml:ro
+      - ./data:/var/lib/minip2p-relay
+    command: ["--config", "/etc/minip2p-relay/relay.toml"]

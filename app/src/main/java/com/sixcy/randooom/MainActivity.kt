@@ -100,8 +100,12 @@ class MainActivity : AppCompatActivity() {
         RandooomKeepAliveService.start(this)
     }
 
+    private val appPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { /* no-op, user can retry from settings */ }
+
     private var pendingWebPermissionRequest: PermissionRequest? = null
-    private var pendingCallTarget: Pair<String, Boolean>? = null
+    private var pendingCallAction: (() -> Unit)? = null
     private val callPermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -126,13 +130,21 @@ class MainActivity : AppCompatActivity() {
             } else {
                 req.deny()
             }
+            return@registerForActivityResult
         }
+
+        val action = pendingCallAction
+        pendingCallAction = null
+        val audioOk = grants[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (audioOk) action?.invoke()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ChatNotifications.ensureChannels(this)
         ensureNotificationPermissionAndStartService()
+        ensureAppPermissions()
         com.sixcy.randooom.telecom.TelecomHelper.registerPhoneAccount(this)
         com.sixcy.randooom.telecom.CallActionReceiver.onAnswer = { viewModel.acceptIncomingCall() }
         com.sixcy.randooom.telecom.CallActionReceiver.onReject = { viewModel.rejectIncomingCall() }
@@ -173,11 +185,14 @@ class MainActivity : AppCompatActivity() {
                         val typingStatusMap by viewModel.typingStatus.collectAsState()
                         val isOnlineConnected by viewModel.isOnlineConnected.collectAsState()
                         val isP2pReady by viewModel.isP2pReady.collectAsState()
+                        val nostrRelayCount by viewModel.nostrRelayCount.collectAsState()
                         val connectedPeerIds by viewModel.connectedPeerIds.collectAsState()
                         val friendRequests by viewModel.friendRequests.collectAsState()
                         val onlineError by viewModel.onlineError.collectAsState()
                         val callError by viewModel.callError.collectAsState()
+                        val blockedUserIds by viewModel.blockedUserIds.collectAsState()
                         val activeCall by viewModel.activeCall.collectAsState()
+                        val groupCall: com.sixcy.randooom.peer.GroupCallUiState? = viewModel.groupCall.collectAsState().value
 
                         if (callError != null) {
                             CallErrorDialog(
@@ -240,7 +255,7 @@ class MainActivity : AppCompatActivity() {
                             CallOverlay(
                                 call = call,
                                 webRtcManager = viewModel.webRtcManager,
-                                onAccept = { viewModel.acceptIncomingCall() },
+                                onAccept = { ensureCallPermissions(call.isVideo) { viewModel.acceptIncomingCall() } },
                                 onReject = { viewModel.rejectIncomingCall() },
                                 onEnd = { viewModel.endCall() }
                             )
@@ -313,6 +328,7 @@ class MainActivity : AppCompatActivity() {
                                     onRejectRequest = { senderId -> viewModel.rejectFriendRequest(senderId) { _, _ -> } },
                                     isOnlineConnected = isOnlineConnected,
                                     isP2pReady = isP2pReady,
+                                    nostrRelayCount = nostrRelayCount,
                                     connectedPeerIds = connectedPeerIds,
                                     onlineError = onlineError,
                                     onDismissError = { viewModel.clearOnlineError() },
@@ -379,6 +395,10 @@ class MainActivity : AppCompatActivity() {
                                     viewModel.markGroupMessagesAsRead(groupId)
                                 }
 
+                                val activeGroupCall = groupCall?.takeIf { it.groupId == groupId }
+                                val isGroupAdmin = group?.isAdmin(currentUser?.id.orEmpty()) == true
+                                val memberNames = group?.memberIds?.map { id -> peers.firstOrNull { it.id == id }?.fullName ?: id } ?: emptyList()
+                                val addableMembers = peers.filter { it.isFriend && group?.memberIds?.contains(it.id) != true }.map { it.id to it.fullName }
                                 GroupChatScreen(
                                     currentUser = currentUser,
                                     messages = groupChatMessages[groupId] ?: emptyList(),
@@ -388,6 +408,19 @@ class MainActivity : AppCompatActivity() {
                                     groupName = group?.name ?: "Grup",
                                     senderPhotos = peers.associateBy({ it.id }, { it.photoBase64 }),
                                     onBack = { navController.popBackStack() },
+                                    groupCallActive = activeGroupCall != null,
+                                    groupCallLabel = activeGroupCall?.let { "Group call ${if (it.isVideo) "video" else "suara"} aktif" } ?: "",
+                                    groupCallParticipants = activeGroupCall?.participants?.values?.toList() ?: emptyList(),
+                                    groupCallSpeaking = activeGroupCall?.let { gc -> gc.speakingPeerIds.mapNotNull { id -> gc.participants[id] } } ?: emptyList(),
+                                    memberNames = memberNames,
+                                    canManageGroup = isGroupAdmin,
+                                    addableMembers = addableMembers,
+                                    onStartGroupAudioCall = { ensureCallPermissions(false) { viewModel.startGroupCall(groupId, false) } },
+                                    onStartGroupVideoCall = { ensureCallPermissions(true) { viewModel.startGroupCall(groupId, true) } },
+                                    onLeaveGroupCall = { viewModel.leaveGroupCall() },
+                                    onLeaveGroup = { viewModel.leaveGroup(groupId) { _, _ -> navController.popBackStack() } },
+                                    onDeleteGroup = { viewModel.deleteGroup(groupId) { _, _ -> navController.popBackStack() } },
+                                    onAddMember = { memberId -> viewModel.inviteToGroup(groupId, listOf(memberId)) { _, _ -> } },
                                     onSendMessage = { text, replyId, replyName, replyContent ->
                                         viewModel.sendGroupChatMessage(groupId, text, replyId, replyName, replyContent)
                                     },
@@ -407,6 +440,8 @@ class MainActivity : AppCompatActivity() {
                             }
 
                             composable("settings") {
+                                val blockedUsers = peers.filter { blockedUserIds.contains(it.id) } +
+                                    blockedUserIds.filter { id -> peers.none { it.id == id } }.map { id -> com.sixcy.randooom.peer.PeerUser(id = id, username = id, fullName = id) }
                                 SettingsScreen(
                                     currentUser = currentUser,
                                     currentThemeMode = currentThemeMode,
@@ -416,6 +451,7 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     friends = peers.filter { it.isFriend },
                                     chatGroups = chatGroups,
+                                    blockedUsers = blockedUsers,
                                     onBack = { navController.popBackStack() },
                                     onUpdateFullName = { fullName ->
                                         viewModel.updateFullName(fullName)
@@ -435,6 +471,10 @@ class MainActivity : AppCompatActivity() {
                                     onClearAllChats = {
                                         viewModel.clearAllChats()
                                     },
+                                    onRequestAppPermissions = {
+                                        requestAppPermissions()
+                                    },
+                                    onUnblockUser = { userId -> viewModel.unblockUser(userId) },
                                     onCheckUpdate = { callback ->
                                         viewModel.checkGitHubUpdate(callback)
                                     }
@@ -491,13 +531,17 @@ class MainActivity : AppCompatActivity() {
                                         viewModel.markMessagesAsRead(friendId)
                                     },
                                     onStartCall = { video ->
-                                        viewModel.startCall(friendId, video)
+                                        ensureCallPermissions(video) { viewModel.startCall(friendId, video) }
                                     },
                                     onSendAttachment = { type, content ->
                                         viewModel.sendPrivateAttachment(friendId, type, content)
                                     },
                                     onClearChat = {
                                         viewModel.clearPrivateChat(friendId)
+                                    },
+                                    onBlockUser = {
+                                        viewModel.blockUser(friendId)
+                                        navController.popBackStack()
                                     }
                                 )
                             }
@@ -525,6 +569,38 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    private fun ensureCallPermissions(video: Boolean, onGranted: () -> Unit) {
+        val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (video) needed += Manifest.permission.CAMERA
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            onGranted()
+        } else {
+            pendingCallAction = onGranted
+            callPermissionsLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun ensureAppPermissions() {
+        val needed = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_PHONE_STATE
+        )
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            appPermissionsLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    fun requestAppPermissions() {
+        ensureAppPermissions()
+    }
+
     private fun ensureNotificationPermissionAndStartService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -537,6 +613,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
         RandooomKeepAliveService.start(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.sixcy.randooom.notif.ChatNotifications.isAppInForeground = true
+    }
+
+    override fun onPause() {
+        com.sixcy.randooom.notif.ChatNotifications.isAppInForeground = false
+        super.onPause()
     }
 
     override fun onDestroy() {

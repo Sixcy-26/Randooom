@@ -26,10 +26,10 @@ fun UserAvatar(
     name: String,
     photoBase64: String?,
     size: Dp,
+    modifier: Modifier = Modifier,
     fontSize: TextUnit = 18.sp,
     backgroundColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    modifier: Modifier = Modifier
+    contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer
 ) {
     val imageBitmap = remember(photoBase64) {
         ProfilePhotoHelper.decodeBase64Avatar(photoBase64)

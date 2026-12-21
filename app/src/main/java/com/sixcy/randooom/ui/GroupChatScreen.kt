@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import com.sixcy.randooom.peer.ProfilePhotoHelper
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -73,6 +75,19 @@ fun GroupChatScreen(
     senderPhotos: Map<String, String?> = emptyMap(),
     onBack: (() -> Unit)? = null,
     isOnlineConnected: Boolean = true,
+    groupCallActive: Boolean = false,
+    groupCallLabel: String = "",
+    groupCallParticipants: List<String> = emptyList(),
+    groupCallSpeaking: List<String> = emptyList(),
+    memberNames: List<String> = emptyList(),
+    canManageGroup: Boolean = false,
+    addableMembers: List<Pair<String, String>> = emptyList(), // id to name
+    onStartGroupAudioCall: (() -> Unit)? = null,
+    onStartGroupVideoCall: (() -> Unit)? = null,
+    onLeaveGroupCall: (() -> Unit)? = null,
+    onLeaveGroup: (() -> Unit)? = null,
+    onDeleteGroup: (() -> Unit)? = null,
+    onAddMember: ((String) -> Unit)? = null,
     onSendMessage: (String, String?, String?, String?) -> Unit,
     onSendPing: () -> Unit,
     onSendAttachment: (String, String) -> Unit = { _, _ -> },
@@ -234,6 +249,7 @@ fun GroupChatScreen(
     }
 
     var showClearDialog by remember { mutableStateOf(false) }
+    var showGroupInfoDialog by remember { mutableStateOf(false) }
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
@@ -250,6 +266,52 @@ fun GroupChatScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    if (showGroupInfoDialog && onLeaveGroup != null) {
+        AlertDialog(
+            onDismissRequest = { showGroupInfoDialog = false },
+            title = { Text(groupName, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text("Anggota grup:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (memberNames.isEmpty()) {
+                        Text("Belum ada data anggota.", fontSize = 12.sp)
+                    } else {
+                        memberNames.forEach { name ->
+                            Text("• $name", fontSize = 12.sp)
+                        }
+                    }
+                    if (canManageGroup && addableMembers.isNotEmpty() && onAddMember != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("Tambah anggota:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        addableMembers.forEach { (id, name) ->
+                            TextButton(onClick = { onAddMember(id) }) { Text("+ $name") }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Column {
+                    if (canManageGroup && onDeleteGroup != null) {
+                        Button(
+                            onClick = { showGroupInfoDialog = false; onDeleteGroup() },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                        ) { Text("Hapus Grup") }
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    Button(
+                        onClick = { showGroupInfoDialog = false; onLeaveGroup() },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Coral)
+                    ) { Text("Keluar Grup", color = Color.White) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGroupInfoDialog = false }) { Text("Tutup") }
             }
         )
     }
@@ -282,7 +344,7 @@ fun GroupChatScreen(
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).then(if (onLeaveGroup != null) Modifier.clickable { showGroupInfoDialog = true } else Modifier)) {
                     Text(
                         text = groupName,
                         fontWeight = FontWeight.Bold,
@@ -296,18 +358,42 @@ fun GroupChatScreen(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "@${currentUser?.username ?: "..."}",
-                        fontSize = 12.sp,
-                        color = AuroraColors.HeaderInk.copy(alpha = 0.8f)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    if (onStartGroupAudioCall != null && onStartGroupVideoCall != null) {
+                        IconButton(onClick = onStartGroupAudioCall, enabled = !groupCallActive) {
+                            Icon(Icons.Default.Call, contentDescription = "Group Call", tint = AuroraColors.HeaderInk)
+                        }
+                        IconButton(onClick = onStartGroupVideoCall, enabled = !groupCallActive) {
+                            Icon(Icons.Default.Videocam, contentDescription = "Group Video Call", tint = AuroraColors.HeaderInk)
+                        }
+                    }
                     IconButton(onClick = { showClearDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.DeleteSweep,
                             contentDescription = "Bersihkan Chat",
                             tint = AuroraColors.HeaderInk
                         )
+                    }
+                }
+            }
+        }
+
+        if (groupCallActive) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(groupCallLabel.ifBlank { "Group call aktif" }, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    if (groupCallParticipants.isNotEmpty()) {
+                        Text("Peserta: ${groupCallParticipants.joinToString(", ")}", fontSize = 11.sp)
+                    }
+                    if (groupCallSpeaking.isNotEmpty()) {
+                        Text("Ngomong: ${groupCallSpeaking.joinToString(", ")}", fontSize = 11.sp, color = Color(0xFF1B5E20))
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Button(onClick = { onLeaveGroupCall?.invoke() }, colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Coral)) {
+                        Text("Akhiri / Keluar Call", color = Color.White)
                     }
                 }
             }

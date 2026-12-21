@@ -28,10 +28,21 @@
 - **Autentikasi:** Login/register email & password (Firebase Auth) dan Google Sign-In (Credential Manager + Google ID).
 - **Profil Pengguna:** Ubah nama, status, dan foto profil (crop/kompres).
 - **Keamanan Biometrik (App Lock):** Opsi kunci aplikasi dengan biometrik/pin perangkat.
-- **Notifikasi:** Notifikasi pesan/panggilan, pengaturan global, dan pengaturan per chat (silent/getar/nada dering).
+- **Notifikasi:** Notifikasi pesan/panggilan dengan pengaturan per kategori (chat pribadi, grup, global, CUY!!, telepon, video call: silent/getar/nada dering).
 - **Keep-Alive:** Foreground service agar notifikasi/jaringan tetap aktif, termasuk restart setelah task di-swipe dan auto-start setelah boot (tergantung izin battery optimization device).
 - **Backup & Restore Chat:** Simpan dan pulihkan riwayat chat ke/dari file JSON.
 - **Update Wajib:** Cek update saat app dibuka; jika ada versi baru user diarahkan update (download & install APK dari screen update).
+
+## Pembaruan v2.1.1
+
+- **Fix pengiriman pesan Nostr:** perbaiki kasus “online tapi tidak bisa kirim pesan” (status online sekarang mengikuti koneksi relay Nostr yang benar-benar aktif, auto-reconnect + queue publish saat relay putus).
+- **Call/Video call:** perbaiki alur permission mic/kamera/telepon saat mulai/terima call, perbaiki ICE candidate yang datang sebelum remote description siap, dan perbaiki end-call agar koneksi Telecom/WebRTC benar-benar berhenti.
+- **Izin aplikasi:** tambah permintaan izin mic, kamera, dan telepon saat startup + tombol minta izin manual di Pengaturan.
+- **Group call (MVP):** tambah call suara/video untuk chat grup buatan user (bukan global) dengan signaling Nostr + mesh WebRTC, banner peserta call, dan indikator “ngomong” (event signaling).
+- **Info grup:** tap header grup untuk lihat daftar anggota, keluar grup (semua member), tambah anggota & hapus grup (admin).
+- **Blokir teman:** blokir/unblock teman; teman yang diblokir hilang dari daftar teman dan tidak bisa kirim chat ke user; daftar blokir + buka blokir tersedia di Pengaturan (bebas dari error *nested scroll*).
+- **Notifikasi & Status Online:** perbaikan keterangan chat pribadi "sedang mengetik...", perbaikan indikator online user yang sekarang terikat langsung dengan koneksi relay Nostr + WebRTC aktif (jika offline, status otomatis Offline).
+- **Optimasi Ukuran APK:** pembersihan asset HTML/JS legacy yang tidak terpakai (`assets/nostr_engine.html`, `assets/peer_engine.html`), pembersihan *dead-code*, serta pengaktifan R8 Minification & Resource Shrinking untuk build release.
 
 ## Pembaruan v2.1.0
 

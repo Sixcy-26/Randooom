@@ -1,14 +1,10 @@
 ﻿package com.sixcy.randooom.telecom
 
-import android.os.Build
 import android.telecom.Connection
 import android.telecom.ConnectionRequest
 import android.telecom.ConnectionService
 import android.telecom.PhoneAccountHandle
-import android.telecom.TelecomManager
-import androidx.annotation.RequiresApi
 
-@RequiresApi(Build.VERSION_CODES.O)
 class RandooomConnectionService : ConnectionService() {
 
     override fun onCreateIncomingConnection(

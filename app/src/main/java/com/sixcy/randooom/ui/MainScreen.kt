@@ -249,6 +249,7 @@ fun MainScreen(
     onRejectRequest: (String) -> Unit,
     isOnlineConnected: Boolean,
     isP2pReady: Boolean,
+    nostrRelayCount: Int = 0,
     connectedPeerIds: Set<String>,
     onlineError: String?,
     onDismissError: () -> Unit,
@@ -305,7 +306,7 @@ fun MainScreen(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = if (nostrOnline) "Online (${connectedPeerIds.size})" else "Offline",
+                                text = if (nostrOnline) "Online (${connectedPeerIds.size})" else "Offline (relay $nostrRelayCount)",
                                 fontSize = 10.sp,
                                 maxLines = 1,
                                 color = AuroraColors.HeaderInk.copy(alpha = 0.85f)

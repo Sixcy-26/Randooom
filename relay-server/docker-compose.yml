@@ -1,0 +1,31 @@
+﻿services:
+  relay:
+    build: .
+    container_name: randooom-libp2p-relay
+    restart: unless-stopped
+    environment:
+      - PORT=15002
+      - HOST=0.0.0.0
+      - ANNOUNCE_DOMAIN=${ANNOUNCE_DOMAIN:-relay.example.com}
+    ports:
+      - "15002:15002"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: randooom-relay-caddy
+    restart: unless-stopped
+    depends_on:
+      - relay
+    environment:
+      - RELAY_DOMAIN=${ANNOUNCE_DOMAIN:-relay.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

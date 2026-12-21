@@ -20,7 +20,11 @@ class NativeWebRtcCallManager(
     private var eglBase: EglBase? = null
     private var localSink: ProxyVideoSink? = null
     private var remoteSink: ProxyVideoSink? = null
+    private var pendingLocalRenderer: VideoSink? = null
+    private var pendingRemoteRenderer: VideoSink? = null
     private var targetId: String = ""
+    private val pendingIce = mutableListOf<IceCandidate>()
+    @Volatile private var hasRemoteDesc = false
 
     fun eglContext(): EglBase.Context? = eglBase?.eglBaseContext
 
@@ -37,11 +41,19 @@ class NativeWebRtcCallManager(
             .createPeerConnectionFactory()
     }
 
-    fun attachLocalRenderer(renderer: VideoSink) { localSink?.target = renderer }
-    fun attachRemoteRenderer(renderer: VideoSink) { remoteSink?.target = renderer }
+    fun attachLocalRenderer(renderer: VideoSink) {
+        pendingLocalRenderer = renderer
+        localSink?.target = renderer
+    }
+    fun attachRemoteRenderer(renderer: VideoSink) {
+        pendingRemoteRenderer = renderer
+        remoteSink?.target = renderer
+    }
 
     private fun createPeerConnection(video: Boolean) {
         closePeerConnectionOnly()
+        hasRemoteDesc = false
+        pendingIce.clear()
         val iceServers = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
@@ -86,6 +98,7 @@ class NativeWebRtcCallManager(
                 val track = receiver?.track()
                 if (track is VideoTrack) {
                     remoteSink = remoteSink ?: ProxyVideoSink()
+                    pendingRemoteRenderer?.let { remoteSink?.target = it }
                     track.addSink(remoteSink)
                 }
             }
@@ -104,6 +117,7 @@ class NativeWebRtcCallManager(
                 capturer.startCapture(640, 480, 24)
                 localVideoTrack = factory?.createVideoTrack("VIDEO", localVideoSource)
                 localSink = localSink ?: ProxyVideoSink()
+                pendingLocalRenderer?.let { localSink?.target = it }
                 localVideoTrack?.addSink(localSink)
                 localVideoTrack?.let { peerConnection?.addTrack(it, listOf("ARDAMS")) }
             }
@@ -131,6 +145,9 @@ class NativeWebRtcCallManager(
                 peerConnection?.setLocalDescription(SdpObserverAdapter(), desc)
                 onLocalSdp("offer", desc.description, targetId, video)
             }
+            override fun onCreateFailure(error: String?) {
+                android.util.Log.e("NativeWebRtc", "createOffer failed: $error")
+            }
         }, constraints)
     }
 
@@ -141,30 +158,58 @@ class NativeWebRtcCallManager(
         val remote = SessionDescription(SessionDescription.Type.OFFER, sdp)
         peerConnection?.setRemoteDescription(object : SdpObserverAdapter() {
             override fun onSetSuccess() {
+                hasRemoteDesc = true
+                drainPendingIce()
                 val constraints = MediaConstraints()
                 peerConnection?.createAnswer(object : SdpObserverAdapter() {
                     override fun onCreateSuccess(desc: SessionDescription) {
                         peerConnection?.setLocalDescription(SdpObserverAdapter(), desc)
                         onLocalSdp("answer", desc.description, targetId, video)
                     }
+                    override fun onCreateFailure(error: String?) {
+                        android.util.Log.e("NativeWebRtc", "createAnswer failed: $error")
+                    }
                 }, constraints)
+            }
+            override fun onSetFailure(error: String?) {
+                android.util.Log.e("NativeWebRtc", "setRemoteOffer failed: $error")
             }
         }, remote)
     }
 
     fun setRemoteAnswer(sdp: String) {
         val remote = SessionDescription(SessionDescription.Type.ANSWER, sdp)
-        peerConnection?.setRemoteDescription(SdpObserverAdapter(), remote)
+        peerConnection?.setRemoteDescription(object : SdpObserverAdapter() {
+            override fun onSetSuccess() {
+                hasRemoteDesc = true
+                drainPendingIce()
+            }
+        }, remote)
     }
 
     fun addIce(candidate: String, sdpMid: String = "0", sdpMLineIndex: Int = 0) {
-        runCatching { peerConnection?.addIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, candidate)) }
+        val ice = IceCandidate(sdpMid, sdpMLineIndex, candidate)
+        if (peerConnection == null || !hasRemoteDesc) {
+            pendingIce.add(ice)
+            return
+        }
+        runCatching { peerConnection?.addIceCandidate(ice) }
+    }
+
+    private fun drainPendingIce() {
+        val pc = peerConnection ?: return
+        pendingIce.forEach { ice -> runCatching { pc.addIceCandidate(ice) } }
+        pendingIce.clear()
     }
 
     fun close() {
         closePeerConnectionOnly()
         localSink?.target = null
         remoteSink?.target = null
+        pendingLocalRenderer = null
+        pendingRemoteRenderer = null
+        pendingIce.clear()
+        hasRemoteDesc = false
         targetId = ""
     }
 

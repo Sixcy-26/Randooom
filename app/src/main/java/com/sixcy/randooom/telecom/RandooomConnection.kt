@@ -1,13 +1,10 @@
 ﻿package com.sixcy.randooom.telecom
 
 import android.net.Uri
-import android.os.Build
 import android.telecom.Connection
 import android.telecom.DisconnectCause
 import android.telecom.TelecomManager
-import androidx.annotation.RequiresApi
 
-@RequiresApi(Build.VERSION_CODES.O)
 class RandooomConnection(
     private val onAnswerAction: () -> Unit,
     private val onRejectAction: () -> Unit,

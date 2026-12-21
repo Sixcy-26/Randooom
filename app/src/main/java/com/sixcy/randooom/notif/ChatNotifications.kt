@@ -1,6 +1,7 @@
 ﻿package com.sixcy.randooom.notif
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -8,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
-import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
@@ -20,6 +20,8 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import com.sixcy.randooom.MainActivity
 import com.sixcy.randooom.R
 
@@ -50,38 +52,42 @@ object ChatNotifications {
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private fun normalizeType(type: String) = when (type) {
-        "private", "group", "global" -> type
+        "private", "group", "global", "cuy" -> type
         else -> "private"
     }
 
     fun isMuted(context: Context, type: String): Boolean {
         val p = prefs(context)
         return when (type) {
-            "private" -> p.getBoolean(KEY_MUTE_PRIVATE, false)
-            "group" -> p.getBoolean(KEY_MUTE_GROUP, false)
-            "global" -> p.getBoolean(KEY_MUTE_GLOBAL, false)
             "calls" -> p.getBoolean(KEY_MUTE_CALLS, false)
-            else -> p.getBoolean(KEY_MUTE_PRIVATE, false)
+            "video_calls" -> p.getBoolean("mute_video_calls", false)
+            else -> when (normalizeType(type)) {
+                "private" -> p.getBoolean(KEY_MUTE_PRIVATE, false)
+                "group" -> p.getBoolean(KEY_MUTE_GROUP, false)
+                "global" -> p.getBoolean(KEY_MUTE_GLOBAL, false)
+                "cuy" -> p.getBoolean("mute_cuy", false)
+                else -> false
+            }
         }
     }
 
     fun setMuted(context: Context, type: String, muted: Boolean) {
         val p = prefs(context)
-        if (type == "calls") {
-            val ver = p.getInt("channel_ver_calls", 1) + 1
-            p.edit().putBoolean(KEY_MUTE_CALLS, muted).putInt("channel_ver_calls", ver).apply()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notificationChannels.filter { it.id.startsWith("randooom_calls_") }.forEach { nm.deleteNotificationChannel(it.id) }
-            }
+        if (type == "calls" || type == "video_calls") {
+            val ver = p.getInt("channel_ver_$type", 1) + 1
+            val key = if (type == "calls") KEY_MUTE_CALLS else "mute_video_calls"
+            p.edit { putBoolean(key, muted).putInt("channel_ver_$type", ver) }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notificationChannels.filter { it.id.startsWith("randooom_${type}_") }.forEach { nm.deleteNotificationChannel(it.id) }
         } else {
             val key = when (normalizeType(type)) {
                 "private" -> KEY_MUTE_PRIVATE
                 "group" -> KEY_MUTE_GROUP
                 "global" -> KEY_MUTE_GLOBAL
+                "cuy" -> "mute_cuy"
                 else -> return
             }
-            p.edit().putBoolean(key, muted).apply()
+            p.edit { putBoolean(key, muted) }
         }
         ensureChannels(context)
     }
@@ -89,11 +95,15 @@ object ChatNotifications {
     fun isVibrationEnabled(context: Context, type: String): Boolean {
         val p = prefs(context)
         return when (type) {
-            "private" -> p.getBoolean(KEY_VIBRATE_PRIVATE, true)
-            "group" -> p.getBoolean(KEY_VIBRATE_GROUP, true)
-            "global" -> p.getBoolean(KEY_VIBRATE_GLOBAL, true)
             "calls" -> p.getBoolean(KEY_VIBRATE_CALLS, true)
-            else -> true
+            "video_calls" -> p.getBoolean("vibrate_video_calls", true)
+            else -> when (normalizeType(type)) {
+                "private" -> p.getBoolean(KEY_VIBRATE_PRIVATE, true)
+                "group" -> p.getBoolean(KEY_VIBRATE_GROUP, true)
+                "global" -> p.getBoolean(KEY_VIBRATE_GLOBAL, true)
+                "cuy" -> p.getBoolean("vibrate_cuy", true)
+                else -> true
+            }
         }
     }
 
@@ -101,7 +111,7 @@ object ChatNotifications {
         prefs(context).getBoolean("mute_chat_$chatId", false)
 
     fun setChatMuted(context: Context, chatId: String, muted: Boolean) {
-        prefs(context).edit().putBoolean("mute_chat_$chatId", muted).apply()
+        prefs(context).edit { putBoolean("mute_chat_$chatId", muted) }
     }
 
     fun isChatVibrateEnabled(context: Context, chatId: String, default: Boolean): Boolean =
@@ -109,39 +119,37 @@ object ChatNotifications {
         else default
 
     fun setChatVibrateEnabled(context: Context, chatId: String, enabled: Boolean) {
-        prefs(context).edit().putBoolean("vibrate_chat_$chatId", enabled).apply()
+        prefs(context).edit { putBoolean("vibrate_chat_$chatId", enabled) }
     }
 
     fun getChatRingtoneUri(context: Context, chatId: String): String =
         prefs(context).getString("ringtone_chat_$chatId", "") ?: ""
 
     fun setChatRingtoneUri(context: Context, chatId: String, uri: String) {
-        prefs(context).edit().putString("ringtone_chat_$chatId", uri).apply()
+        prefs(context).edit { putString("ringtone_chat_$chatId", uri) }
     }
 
     fun setVibrationEnabled(context: Context, type: String, enabled: Boolean) {
         val p = prefs(context)
-        if (type == "calls") {
-            val ver = p.getInt("channel_ver_calls", 1) + 1
-            p.edit().putBoolean(KEY_VIBRATE_CALLS, enabled).putInt("channel_ver_calls", ver).apply()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notificationChannels.filter { it.id.startsWith("randooom_calls_") }.forEach { nm.deleteNotificationChannel(it.id) }
-            }
+        if (type == "calls" || type == "video_calls") {
+            val ver = p.getInt("channel_ver_$type", 1) + 1
+            val key = if (type == "calls") KEY_VIBRATE_CALLS else "vibrate_video_calls"
+            p.edit { putBoolean(key, enabled).putInt("channel_ver_$type", ver) }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notificationChannels.filter { it.id.startsWith("randooom_${type}_") }.forEach { nm.deleteNotificationChannel(it.id) }
         } else {
             val t = normalizeType(type)
             val key = when (t) {
                 "private" -> KEY_VIBRATE_PRIVATE
                 "group" -> KEY_VIBRATE_GROUP
                 "global" -> KEY_VIBRATE_GLOBAL
+                "cuy" -> "vibrate_cuy"
                 else -> return
             }
             val ver = p.getInt(channelVerKey(t), 1) + 1
-            p.edit().putBoolean(key, enabled).putInt(channelVerKey(t), ver).apply()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notificationChannels.filter { it.id.startsWith("randooom_${t}_") }.forEach { nm.deleteNotificationChannel(it.id) }
-            }
+            p.edit { putBoolean(key, enabled).putInt(channelVerKey(t), ver) }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notificationChannels.filter { it.id.startsWith("randooom_${t}_") }.forEach { nm.deleteNotificationChannel(it.id) }
         }
         ensureChannels(context)
     }
@@ -151,16 +159,16 @@ object ChatNotifications {
     private fun channelVerKey(type: String) = "channel_ver_${normalizeType(type)}"
 
     fun getSoundUri(context: Context, type: String): String {
-        return if (type == "calls") {
-            prefs(context).getString("sound_uri_calls", "") ?: ""
+        return if (type == "calls" || type == "video_calls") {
+            prefs(context).getString("sound_uri_$type", "") ?: ""
         } else {
             prefs(context).getString(soundUriKey(type), "") ?: ""
         }
     }
 
     fun getSoundName(context: Context, type: String): String {
-        return if (type == "calls") {
-            prefs(context).getString("sound_name_calls", "Default System") ?: "Default System"
+        return if (type == "calls" || type == "video_calls") {
+            prefs(context).getString("sound_name_$type", "Default System") ?: "Default System"
         } else {
             prefs(context).getString(soundNameKey(type), "Default") ?: "Default"
         }
@@ -168,29 +176,25 @@ object ChatNotifications {
 
     fun setSound(context: Context, type: String, uri: String?, name: String?) {
         val p = prefs(context)
-        if (type == "calls") {
-            val ver = p.getInt("channel_ver_calls", 1) + 1
-            p.edit()
-                .putString("sound_uri_calls", uri ?: "")
-                .putString("sound_name_calls", name ?: "Default System")
-                .putInt("channel_ver_calls", ver)
-                .apply()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notificationChannels.filter { it.id.startsWith("randooom_calls_") }.forEach { nm.deleteNotificationChannel(it.id) }
+        if (type == "calls" || type == "video_calls") {
+            val ver = p.getInt("channel_ver_$type", 1) + 1
+            p.edit {
+                putString("sound_uri_$type", uri ?: "")
+                putString("sound_name_$type", name ?: "Default System")
+                putInt("channel_ver_$type", ver)
             }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notificationChannels.filter { it.id.startsWith("randooom_${type}_") }.forEach { nm.deleteNotificationChannel(it.id) }
         } else {
             val t = normalizeType(type)
             val ver = p.getInt(channelVerKey(t), 1) + 1
-            p.edit()
-                .putString(soundUriKey(t), uri ?: "")
-                .putString(soundNameKey(t), name ?: "Default")
-                .putInt(channelVerKey(t), ver)
-                .apply()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notificationChannels.filter { it.id.startsWith("randooom_${t}_") }.forEach { nm.deleteNotificationChannel(it.id) }
+            p.edit {
+                putString(soundUriKey(t), uri ?: "")
+                putString(soundNameKey(t), name ?: "Default")
+                putInt(channelVerKey(t), ver)
             }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notificationChannels.filter { it.id.startsWith("randooom_${t}_") }.forEach { nm.deleteNotificationChannel(it.id) }
         }
         ensureChannels(context)
     }
@@ -201,15 +205,16 @@ object ChatNotifications {
         return "randooom_${t}_v$ver"
     }
 
-    private fun callsChannelId(context: Context): String {
-        val ver = prefs(context).getInt("channel_ver_calls", 1)
-        return "randooom_calls_v$ver"
+    private fun callsChannelId(context: Context, type: String = "calls"): String {
+        val ver = prefs(context).getInt("channel_ver_$type", 1)
+        return "randooom_${type}_v$ver"
     }
 
     private fun channelLabel(type: String): String = when (normalizeType(type)) {
         "private" -> "Pesan Pribadi"
         "group" -> "Pesan Grup"
         "global" -> "Pesan Randooom"
+        "cuy" -> "CUY!!"
         else -> "Pesan Chat"
     }
 
@@ -217,16 +222,16 @@ object ChatNotifications {
         val soundUriStr = getSoundUri(context, type)
         return when {
             soundUriStr == "none" -> null
-            soundUriStr.isNotBlank() -> Uri.parse(soundUriStr)
+            soundUriStr.isNotBlank() -> soundUriStr.toUri()
             else -> Settings.System.DEFAULT_NOTIFICATION_URI
         }
     }
 
-    private fun resolveCallSoundUri(context: Context): Uri? {
-        val soundUriStr = getSoundUri(context, "calls")
+    private fun resolveCallSoundUri(context: Context, type: String = "calls"): Uri? {
+        val soundUriStr = getSoundUri(context, type)
         return when {
             soundUriStr == "none" -> null
-            soundUriStr.isNotBlank() -> Uri.parse(soundUriStr)
+            soundUriStr.isNotBlank() -> soundUriStr.toUri()
             else -> Settings.System.DEFAULT_RINGTONE_URI ?: Settings.System.DEFAULT_NOTIFICATION_URI
         }
     }
@@ -241,78 +246,73 @@ object ChatNotifications {
                 context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
             if (vibrator != null && vibrator.hasVibrator()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
-                } else {
-                    @Suppress("DEPRECATION")
-                    vibrator.vibrate(pattern, -1)
-                }
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
             }
         } catch (_: Exception) {}
     }
 
     fun ensureChannels(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val audioAttrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
 
-            listOf("private", "group", "global").forEach { type ->
-                val soundUriStr = getSoundUri(context, type)
-                val vibrate = isVibrationEnabled(context, type)
-                val channel = NotificationChannel(
-                    messageChannelId(context, type),
-                    channelLabel(type),
-                    NotificationManager.IMPORTANCE_HIGH
-                ).apply {
-                    description = "Notifikasi ${channelLabel(type)}"
-                    enableVibration(vibrate)
-                    if (vibrate) {
-                        vibrationPattern = longArrayOf(0, 250, 150, 250)
-                    }
-                    when {
-                        soundUriStr == "none" -> setSound(null, null)
-                        soundUriStr.isNotBlank() -> setSound(Uri.parse(soundUriStr), audioAttrs)
-                        else -> setSound(Settings.System.DEFAULT_NOTIFICATION_URI, audioAttrs)
-                    }
+        listOf("private", "group", "global", "cuy").forEach { type ->
+            val soundUriStr = getSoundUri(context, type)
+            val vibrate = isVibrationEnabled(context, type)
+            val channel = NotificationChannel(
+                messageChannelId(context, type),
+                channelLabel(type),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Notifikasi ${channelLabel(type)}"
+                enableVibration(vibrate)
+                if (vibrate) {
+                    vibrationPattern = longArrayOf(0, 250, 150, 250)
                 }
-                nm.createNotificationChannel(channel)
+                when {
+                    soundUriStr == "none" -> setSound(null, null)
+                    soundUriStr.isNotBlank() -> setSound(soundUriStr.toUri(), audioAttrs)
+                    else -> setSound(Settings.System.DEFAULT_NOTIFICATION_URI, audioAttrs)
+                }
             }
+            nm.createNotificationChannel(channel)
+        }
 
-            val service = NotificationChannel(
-                CHANNEL_SERVICE,
-                "Layanan Randooom",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Menjaga Randooom tetap aktif"
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(service)
+        val service = NotificationChannel(
+            CHANNEL_SERVICE,
+            "Layanan Randooom",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Menjaga Randooom tetap aktif"
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(service)
 
-            val updates = NotificationChannel(
-                CHANNEL_UPDATES,
-                "Pembaruan Aplikasi",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Notifikasi ketika versi baru Randooom tersedia"
-            }
-            nm.createNotificationChannel(updates)
+        val updates = NotificationChannel(
+            CHANNEL_UPDATES,
+            "Pembaruan Aplikasi",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Notifikasi ketika versi baru Randooom tersedia"
+        }
+        nm.createNotificationChannel(updates)
 
-            val callAudioAttrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            val callMuted = isMuted(context, "calls")
-            val callSoundUri = resolveCallSoundUri(context)
-            val callVibrate = isVibrationEnabled(context, "calls")
+        val callAudioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        listOf("calls" to "Panggilan Masuk", "video_calls" to "Video Call Masuk").forEach { (type, label) ->
+            val callMuted = isMuted(context, type)
+            val callSoundUri = resolveCallSoundUri(context, type)
+            val callVibrate = isVibrationEnabled(context, type)
             val calls = NotificationChannel(
-                callsChannelId(context),
-                "Panggilan Masuk",
+                callsChannelId(context, type),
+                label,
                 if (callMuted) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Notifikasi panggilan masuk"
+                description = "Notifikasi $label"
                 enableVibration(callVibrate)
                 if (callVibrate) {
                     vibrationPattern = longArrayOf(0, 800, 800, 800)
@@ -335,94 +335,87 @@ object ChatNotifications {
         }
     }
 
-    fun playMessageSound(context: Context, type: String = "private", isPing: Boolean = false, chatId: String = "") {
-        val t = normalizeType(type)
-        val chatMuted = chatId.isNotBlank() && isChatMuted(context, chatId)
-        if (isMuted(context, t) || chatMuted) return
-        val vibrate = if (chatId.isNotBlank() && prefs(context).contains("vibrate_chat_$chatId")) isChatVibrateEnabled(context, chatId, isVibrationEnabled(context, t)) else isVibrationEnabled(context, t)
-        if (vibrate) {
-            val pattern = if (isPing) longArrayOf(0, 200, 100, 200, 100, 400) else longArrayOf(0, 200)
-            vibrateDevice(context, pattern)
-        }
-        val custom = if (chatId.isNotBlank()) getChatRingtoneUri(context, chatId) else ""
-        val uri = when {
-            custom == "none" -> null
-            custom.isNotBlank() -> runCatching { Uri.parse(custom) }.getOrNull()
-            else -> resolveSoundUri(context, t)
-        } ?: return
+    fun playNotificationSound(context: Context, type: String = "private") {
         try {
-            val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri) ?: return
+            stopNotificationSound()
+            val uri = resolveSoundUri(context, type) ?: return
+            val ringtone = RingtoneManager.getRingtone(context, uri) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 ringtone.isLooping = false
             }
-            ringtone.audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            activeRingtone?.let { if (it.isPlaying) it.stop() }
             activeRingtone = ringtone
             ringtone.play()
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
-    fun playIncomingCallSound(context: Context) {
+    fun stopNotificationSound() {
+        try {
+            activeRingtone?.stop()
+            activeRingtone = null
+        } catch (_: Exception) {}
+    }
+
+    fun playIncomingCallSound(context: Context, isVideo: Boolean = false) {
         try {
             stopIncomingCallSound()
-            if (isMuted(context, "calls")) return
-            if (isVibrationEnabled(context, "calls")) {
-                vibrateDevice(context, longArrayOf(0, 800, 800, 800))
-            }
-            val uri = resolveCallSoundUri(context) ?: return
-            val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri) ?: return
+            val type = if (isVideo) "video_calls" else "calls"
+            val uri = resolveCallSoundUri(context, type) ?: return
+            val ringtone = RingtoneManager.getRingtone(context, uri) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 ringtone.isLooping = true
             }
-            ringtone.audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .setLegacyStreamType(AudioManager.STREAM_RING)
-                .build()
             activeCallRingtone = ringtone
             ringtone.play()
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     fun stopIncomingCallSound() {
         try {
-            activeCallRingtone?.let { if (it.isPlaying) it.stop() }
-        } catch (_: Exception) {
-        } finally {
+            activeCallRingtone?.stop()
             activeCallRingtone = null
-        }
+        } catch (_: Exception) {}
     }
 
+    @SuppressLint("MissingPermission")
     fun showMessageNotification(
         context: Context,
         key: String,
         title: String,
         body: String,
-        type: String = "private",
+        type: String,
         isPing: Boolean = false,
-        chatId: String = ""
+        chatId: String? = null
     ) {
         ensureChannels(context)
-        val t = normalizeType(type)
-        val chatMuted = chatId.isNotBlank() && isChatMuted(context, chatId)
-        val muted = isMuted(context, t) || chatMuted
+        val normalizedType = normalizeType(type)
+        val actualIsPing = isPing || normalizedType == "cuy"
 
-        // Saat app di foreground, tetap bunyikan notifikasi / getarkan (tanpa spam tray)
+        if (isChatMuted(context, chatId ?: "")) return
+        if (isMuted(context, normalizedType)) return
+
+        val vibrateEnabled = isChatVibrateEnabled(context, chatId ?: "", isVibrationEnabled(context, normalizedType))
+        val customRingtoneStr = getChatRingtoneUri(context, chatId ?: "")
+        val soundUri = when {
+            customRingtoneStr == "none" -> null
+            customRingtoneStr.isNotBlank() -> customRingtoneStr.toUri()
+            else -> resolveSoundUri(context, normalizedType)
+        }
+
         if (isAppInForeground) {
-            if (!muted) playMessageSound(context, t, isPing, chatId)
-            return
+            if (vibrateEnabled) vibrateDevice(context, if (actualIsPing) longArrayOf(0, 200, 100, 200, 100, 400) else longArrayOf(0, 250, 150, 250))
+            if (soundUri != null) playNotificationSound(context, normalizedType)
+        } else {
+            stopNotificationSound()
         }
 
         if (!canPost(context)) return
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("chat_type", normalizedType)
+            if (!chatId.isNullOrBlank()) putExtra("chat_id", chatId)
         }
+
         val pending = PendingIntent.getActivity(
             context,
             key.hashCode(),
@@ -430,33 +423,22 @@ object ChatNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(context, messageChannelId(context, t))
+        val channelId = messageChannelId(context, normalizedType)
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.app_logo)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
             .setContentIntent(pending)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
 
-        val custom = if (chatId.isNotBlank()) getChatRingtoneUri(context, chatId) else ""
-        val soundUri = when {
-            custom == "none" -> null
-            custom.isNotBlank() -> runCatching { Uri.parse(custom) }.getOrNull()
-            else -> resolveSoundUri(context, t)
-        }
-        val vibrate = if (chatId.isNotBlank() && prefs(context).contains("vibrate_chat_$chatId")) {
-            isChatVibrateEnabled(context, chatId, isVibrationEnabled(context, t))
-        } else {
-            isVibrationEnabled(context, t)
-        }
-        if (muted || soundUri == null) {
+        if (isAppInForeground) {
             builder.setSilent(true)
-            builder.setPriority(NotificationCompat.PRIORITY_LOW)
         } else {
-            builder.setPriority(NotificationCompat.PRIORITY_HIGH)
-            if (vibrate) {
-                val pattern = if (isPing) longArrayOf(0, 200, 100, 200, 100, 400) else longArrayOf(0, 250, 150, 250)
+            if (vibrateEnabled) {
+                val pattern = if (actualIsPing) longArrayOf(0, 200, 100, 200, 100, 400) else longArrayOf(0, 250, 150, 250)
                 builder.setVibrate(pattern)
             } else {
                 builder.setVibrate(longArrayOf(0L))
@@ -471,18 +453,40 @@ object ChatNotifications {
         }
     }
 
+    fun showNotification(
+        context: Context,
+        title: String,
+        body: String,
+        chatType: String,
+        chatId: String? = null,
+        senderName: String? = null
+    ) {
+        val key = if (!chatId.isNullOrBlank()) "$chatType:$chatId" else title
+        showMessageNotification(
+            context = context,
+            key = key,
+            title = title,
+            body = body,
+            type = chatType,
+            isPing = chatType == "cuy",
+            chatId = chatId
+        )
+    }
+
+    @SuppressLint("MissingPermission")
     fun showIncomingCallNotification(
         context: Context,
         callerName: String,
         isVideo: Boolean
     ) {
         ensureChannels(context)
-        val callMuted = isMuted(context, "calls")
-        val callSoundUri = resolveCallSoundUri(context)
+        val type = if (isVideo) "video_calls" else "calls"
+        val callMuted = isMuted(context, type)
+        val callSoundUri = resolveCallSoundUri(context, type)
 
         // Foreground: mainkan ringtone & getaran manual jika tidak muted
         if (isAppInForeground) {
-            if (!callMuted) playIncomingCallSound(context)
+            if (!callMuted) playIncomingCallSound(context, isVideo)
         } else {
             stopIncomingCallSound()
         }
@@ -501,9 +505,9 @@ object ChatNotifications {
 
         val title = if (isVideo) "Video call masuk" else "Panggilan masuk"
         val body = callerName.ifBlank { "Seseorang" }
-        val vibrate = isVibrationEnabled(context, "calls")
+        val vibrate = isVibrationEnabled(context, type)
 
-        val builder = NotificationCompat.Builder(context, callsChannelId(context))
+        val builder = NotificationCompat.Builder(context, callsChannelId(context, type))
             .setSmallIcon(R.drawable.app_logo)
             .setContentTitle(title)
             .setContentText(body)
@@ -540,6 +544,7 @@ object ChatNotifications {
         }
     }
 
+    @SuppressLint("MissingPermission")
     fun showUpdateNotification(
         context: Context,
         latestVersion: String,
@@ -550,7 +555,7 @@ object ChatNotifications {
         if (!canPost(context)) return
 
         val target = if (downloadUrl.isNotBlank()) {
-            Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))
+            Intent(Intent.ACTION_VIEW, downloadUrl.toUri())
         } else {
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

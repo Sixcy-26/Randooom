@@ -3,7 +3,6 @@
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -63,7 +62,7 @@ fun UpdateGateScreen(
     LaunchedEffect(Unit) { runCheck() }
 
     fun installApk(file: File) {
-        val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.packageManager.canRequestPackageInstalls() else true
+        val canInstall = context.packageManager.canRequestPackageInstalls()
         if (!canInstall) {
             val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)

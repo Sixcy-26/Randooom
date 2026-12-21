@@ -44,11 +44,7 @@ class RandooomKeepAliveService : Service() {
         super.onTaskRemoved(rootIntent)
         // Restart service so notifications/network keep running after app is swiped away.
         val restartIntent = Intent(applicationContext, RandooomKeepAliveService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            applicationContext.startForegroundService(restartIntent)
-        } else {
-            applicationContext.startService(restartIntent)
-        }
+        applicationContext.startForegroundService(restartIntent)
     }
 
     private fun startAsForeground() {
@@ -123,11 +119,7 @@ class RandooomKeepAliveService : Service() {
     companion object {
         fun start(context: Context) {
             val intent = Intent(context, RandooomKeepAliveService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            context.startForegroundService(intent)
         }
     }
 }

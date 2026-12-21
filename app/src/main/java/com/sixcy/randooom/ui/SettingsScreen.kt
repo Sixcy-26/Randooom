@@ -1,5 +1,6 @@
 ﻿package com.sixcy.randooom.ui
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.media.RingtoneManager
 import android.net.Uri
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
@@ -52,7 +54,8 @@ private enum class SettingsPage(val title: String) {
     CHATS("Chat"),
     NOTIFICATIONS("Notifikasi"),
     PRIVACY("Privasi & Keamanan"),
-    APP("Aplikasi")
+    APP("Aplikasi"),
+    BLOCKED_USERS("Teman Diblokir")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,6 +66,7 @@ fun SettingsScreen(
     onThemeChange: (AppThemeMode) -> Unit = {},
     friends: List<PeerUser> = emptyList(),
     chatGroups: List<com.sixcy.randooom.peer.ChatGroup> = emptyList(),
+    blockedUsers: List<PeerUser> = emptyList(),
     onBack: () -> Unit,
     onUpdateFullName: (String) -> Unit,
     onUpdateStatus: (String) -> Unit,
@@ -70,6 +74,8 @@ fun SettingsScreen(
     onExportBackup: () -> String,
     onRestoreBackup: (String) -> Boolean,
     onClearAllChats: () -> Unit = {},
+    onRequestAppPermissions: () -> Unit = {},
+    onUnblockUser: (String) -> Unit = {},
     onCheckUpdate: (((Boolean, String, String, String) -> Unit) -> Unit)? = null
 ) {
     var page by remember { mutableStateOf(SettingsPage.MAIN) }
@@ -93,12 +99,13 @@ fun SettingsScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
             when (page) {
                 SettingsPage.MAIN -> SettingsMainMenu(currentUser = currentUser, onOpen = { page = it })
-                SettingsPage.ACCOUNT -> AccountSettings(currentUser, onUpdateFullName, onUpdateStatus, onUpdateProfilePhoto)
+                SettingsPage.ACCOUNT -> AccountSettings(currentUser, blockedUsers, onUpdateFullName, onUpdateStatus, onUpdateProfilePhoto, onUnblockUser)
                 SettingsPage.APPEARANCE -> AppearanceSettings(currentThemeMode, onThemeChange)
                 SettingsPage.CHATS -> ChatsSettings(onExportBackup, onRestoreBackup, onClearAllChats)
                 SettingsPage.NOTIFICATIONS -> NotificationSettings(friends = friends, chatGroups = chatGroups)
-                SettingsPage.PRIVACY -> PrivacySettings()
-                SettingsPage.APP -> AppSettings(onCheckUpdate)
+                SettingsPage.PRIVACY -> PrivacySettings(onRequestAppPermissions, onOpenBlocked = { page = SettingsPage.BLOCKED_USERS })
+                SettingsPage.APP -> AppSettings(onCheckUpdate, onRequestAppPermissions)
+                SettingsPage.BLOCKED_USERS -> BlockedUsersScreen(blockedUsers = blockedUsers, onBack = { page = SettingsPage.PRIVACY }, onUnblock = onUnblockUser)
             }
         }
     }
@@ -153,9 +160,11 @@ private fun SettingsMenuItem(icon: ImageVector, title: String, subtitle: String,
 @Composable
 private fun AccountSettings(
     currentUser: PeerUser?,
+    blockedUsers: List<PeerUser>,
     onUpdateFullName: (String) -> Unit,
     onUpdateStatus: (String) -> Unit,
-    onUpdateProfilePhoto: (String) -> Unit
+    onUpdateProfilePhoto: (String) -> Unit,
+    onUnblockUser: (String) -> Unit
 ) {
     val context = LocalContext.current
     var fullNameInput by remember { mutableStateOf(currentUser?.fullName ?: "") }
@@ -327,22 +336,17 @@ private fun ChatsSettings(onExportBackup: () -> String, onRestoreBackup: (String
 
 @Composable
 private fun NotificationSettings(
-    friends: List<PeerUser> = emptyList(),
-    chatGroups: List<com.sixcy.randooom.peer.ChatGroup> = emptyList()
+    friends: List<PeerUser>,
+    chatGroups: List<com.sixcy.randooom.peer.ChatGroup>
 ) {
     val context = LocalContext.current
-    val prefs = context.getSharedPreferences("randooom_prefs", android.content.Context.MODE_PRIVATE)
-    var notifEnabled by remember { mutableStateOf(prefs.getBoolean("notif_enabled", true)) }
-    var vibrateEnabled by remember { mutableStateOf(prefs.getBoolean("notif_vibrate_enabled", true)) }
-    var ringtoneUri by remember { mutableStateOf(prefs.getString("notif_ringtone_uri", "") ?: "") }
-
-    var selectedChatId by remember { mutableStateOf<String?>(null) }
-    var selectedChatName by remember { mutableStateOf("") }
-    var selectedChatType by remember { mutableStateOf("private") }
+    var selectedType by remember { mutableStateOf<String?>(null) }
+    var selectedLabel by remember { mutableStateOf("") }
 
     val ringtonePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
         onResult = { result ->
+            val type = selectedType ?: return@rememberLauncherForActivityResult
             if (result.resultCode == android.app.Activity.RESULT_OK) {
                 val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
@@ -351,126 +355,90 @@ private fun NotificationSettings(
                     result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
                 }
                 val uriStr = uri?.toString() ?: ""
-                ringtoneUri = uriStr
-                prefs.edit().putString("notif_ringtone_uri", uriStr).apply()
+                val title = if (uri == null) "Silent" else runCatching { RingtoneManager.getRingtone(context, uri)?.getTitle(context) ?: "Custom" }.getOrDefault("Custom")
+                com.sixcy.randooom.notif.ChatNotifications.setSound(context, type, uriStr, title)
             }
         }
     )
-    val chatRingtonePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-        onResult = { result ->
-            val chatId = selectedChatId ?: return@rememberLauncherForActivityResult
-            if (result.resultCode == android.app.Activity.RESULT_OK) {
-                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
-                }
-                com.sixcy.randooom.notif.ChatNotifications.setChatRingtoneUri(context, chatId, uri?.toString() ?: "none")
-            }
+
+    fun openPicker(type: String, label: String) {
+        selectedType = type
+        selectedLabel = label
+        val existing = com.sixcy.randooom.notif.ChatNotifications.getSoundUri(context, type)
+        val isCall = type == "calls" || type == "video_calls"
+        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, if (isCall) RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Nada dering: $label")
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            if (existing.isNotBlank()) putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(existing))
         }
-    )
-    val ringtoneTitle = remember(ringtoneUri) {
-        if (ringtoneUri.isEmpty()) "Default"
-        else try { RingtoneManager.getRingtone(context, Uri.parse(ringtoneUri))?.getTitle(context) ?: "Custom" } catch (_: Exception) { "Custom" }
+        ringtonePickerLauncher.launch(intent)
     }
 
-    SectionHeader("Umum")
+    @Composable
+    fun CategoryRow(type: String, title: String, subtitle: String) {
+        var muted by remember(type) { mutableStateOf(com.sixcy.randooom.notif.ChatNotifications.isMuted(context, type)) }
+        var vibrate by remember(type) { mutableStateOf(com.sixcy.randooom.notif.ChatNotifications.isVibrationEnabled(context, type)) }
+        val toneName = com.sixcy.randooom.notif.ChatNotifications.getSoundName(context, type)
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(subtitle, fontSize = 12.sp, color = AuroraColors.Muted)
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Silent", fontSize = 13.sp)
+                    Text("Matikan suara/getar notifikasi", fontSize = 11.sp, color = AuroraColors.Muted)
+                }
+                Switch(checked = muted, onCheckedChange = {
+                    muted = it
+                    com.sixcy.randooom.notif.ChatNotifications.setMuted(context, type, it)
+                })
+            }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Getar", fontSize = 13.sp)
+                    Text("Getarkan perangkat", fontSize = 11.sp, color = AuroraColors.Muted)
+                }
+                Switch(checked = vibrate, onCheckedChange = {
+                    vibrate = it
+                    com.sixcy.randooom.notif.ChatNotifications.setVibrationEnabled(context, type, it)
+                })
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(onClick = { openPicker(type, title) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Ganti nada ($toneName)")
+            }
+        }
+    }
+
+    SectionHeader("Notifikasi")
     SettingsGroup {
-        SettingsSwitchRow("Notifikasi pesan", "Tampilkan notifikasi saat ada pesan baru", notifEnabled) {
-            notifEnabled = it; prefs.edit().putBoolean("notif_enabled", it).apply()
-        }
+        CategoryRow("private", "Chat pribadi", "Pesan chat pribadi")
         SettingsDivider()
-        SettingsSwitchRow("Getar", "Getarkan perangkat saat notifikasi masuk", vibrateEnabled) {
-            vibrateEnabled = it; prefs.edit().putBoolean("notif_vibrate_enabled", it).apply()
-        }
+        CategoryRow("group", "Chat grup", "Pesan grup buatan user")
         SettingsDivider()
-        SettingsActionRow(Icons.Default.Notifications, "Nada dering default", ringtoneTitle) {
-            val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
-                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Pilih Nada Dering")
-                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
-                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                if (ringtoneUri.isNotEmpty()) putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(ringtoneUri))
-            }
-            ringtonePickerLauncher.launch(intent)
-        }
-    }
-
-    SectionHeader("Per Chat")
-    SettingsGroup {
-        if (friends.isEmpty() && chatGroups.isEmpty()) {
-            Text("Belum ada chat untuk diatur.", fontSize = 13.sp, color = AuroraColors.Muted, modifier = Modifier.padding(16.dp))
-        } else {
-            friends.forEachIndexed { index, friend ->
-                val chatId = friend.id.lowercase()
-                val muted = com.sixcy.randooom.notif.ChatNotifications.isChatMuted(context, chatId)
-                SettingsActionRow(Icons.Default.Person, friend.fullName, if (muted) "Silent" else "Kustom/default") {
-                    selectedChatId = chatId; selectedChatName = friend.fullName; selectedChatType = "private"
-                }
-                if (index != friends.lastIndex || chatGroups.isNotEmpty()) SettingsDivider()
-            }
-            chatGroups.forEachIndexed { index, group ->
-                val chatId = group.id
-                val muted = com.sixcy.randooom.notif.ChatNotifications.isChatMuted(context, chatId)
-                SettingsActionRow(Icons.Default.Chat, group.name, if (muted) "Silent" else "Kustom/default") {
-                    selectedChatId = chatId; selectedChatName = group.name; selectedChatType = "group"
-                }
-                if (index != chatGroups.lastIndex) SettingsDivider()
-            }
-        }
-    }
-
-    val chatId = selectedChatId
-    if (chatId != null) {
-        var muted by remember(chatId) { mutableStateOf(com.sixcy.randooom.notif.ChatNotifications.isChatMuted(context, chatId)) }
-        var vibrate by remember(chatId) { mutableStateOf(com.sixcy.randooom.notif.ChatNotifications.isChatVibrateEnabled(context, chatId, true)) }
-        val tone = com.sixcy.randooom.notif.ChatNotifications.getChatRingtoneUri(context, chatId)
-        val toneTitle = when {
-            tone == "none" -> "Silent"
-            tone.isBlank() -> "Default"
-            else -> runCatching { RingtoneManager.getRingtone(context, Uri.parse(tone))?.getTitle(context) ?: "Custom" }.getOrDefault("Custom")
-        }
-        AlertDialog(
-            onDismissRequest = { selectedChatId = null },
-            title = { Text(selectedChatName, fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) { Text("Silent"); Text("Matikan notifikasi chat ini", fontSize = 12.sp, color = AuroraColors.Muted) }
-                        Switch(checked = muted, onCheckedChange = { muted = it; com.sixcy.randooom.notif.ChatNotifications.setChatMuted(context, chatId, it) })
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) { Text("Getar"); Text("Getar untuk chat ini", fontSize = 12.sp, color = AuroraColors.Muted) }
-                        Switch(checked = vibrate, onCheckedChange = { vibrate = it; com.sixcy.randooom.notif.ChatNotifications.setChatVibrateEnabled(context, chatId, it) })
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedButton(onClick = {
-                        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Nada dering: $selectedChatName")
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                            val existing = com.sixcy.randooom.notif.ChatNotifications.getChatRingtoneUri(context, chatId)
-                            if (existing.isNotBlank() && existing != "none") putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(existing))
-                        }
-                        chatRingtonePickerLauncher.launch(intent)
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Ganti nada ($toneTitle)") }
-                }
-            },
-            confirmButton = { TextButton(onClick = { selectedChatId = null }) { Text("Selesai") } }
-        )
+        CategoryRow("global", "Chat global", "Pesan chat global")
+        SettingsDivider()
+        CategoryRow("cuy", "CUY!!", "Notifikasi ping CUY!!")
+        SettingsDivider()
+        CategoryRow("calls", "Telepon", "Nada dering panggilan suara masuk")
+        SettingsDivider()
+        CategoryRow("video_calls", "Video call", "Nada dering video call masuk")
     }
 }
-
+@android.annotation.SuppressLint("BatteryLife")
 @Composable
-private fun PrivacySettings() {
+private fun PrivacySettings(onRequestAppPermissions: () -> Unit = {}, onOpenBlocked: () -> Unit = {}) {
     val context = LocalContext.current
     val prefs = context.getSharedPreferences("randooom_prefs", android.content.Context.MODE_PRIVATE)
     var biometricLockEnabled by remember { mutableStateOf(prefs.getBoolean("biometric_lock_enabled", false)) }
     var msg by remember { mutableStateOf("") }
+
+    SectionHeader("Privasi")
+    SettingsGroup {
+        SettingsActionRow(Icons.Default.Block, "Teman diblokir", "Lihat dan buka blokir teman", onClick = onOpenBlocked)
+    }
 
     SectionHeader("Keamanan")
     SettingsGroup {
@@ -499,10 +467,27 @@ private fun PrivacySettings() {
             }
         }
     }
+
+    SectionHeader("Izin")
+    SettingsGroup {
+        SettingsActionRow(Icons.Default.Shield, "Izin mic, kamera, dan telepon", "Minta izin yang dibutuhkan untuk panggilan/video call") {
+            onRequestAppPermissions()
+        }
+        SettingsActionRow(Icons.Default.Info, "Buka pengaturan aplikasi", "Jika izin ditolak, aktifkan manual dari Pengaturan Android") {
+            try {
+                context.startActivity(
+                    Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                )
+            } catch (_: Exception) {}
+        }
+    }
 }
 
 @Composable
-private fun AppSettings(onCheckUpdate: (((Boolean, String, String, String) -> Unit) -> Unit)?) {
+private fun AppSettings(
+    onCheckUpdate: (((Boolean, String, String, String) -> Unit) -> Unit)?,
+    onRequestAppPermissions: () -> Unit = {}
+) {
     val context = LocalContext.current
     val version = "v${com.sixcy.randooom.BuildConfig.VERSION_NAME}"
     var updateMsg by remember { mutableStateOf("") }
@@ -622,4 +607,38 @@ private fun SettingsTextFieldRow(label: String, value: String, onValueChange: (S
 @Composable
 private fun InfoText(text: String) {
     Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+}
+@Composable
+private fun BlockedUsersScreen(
+    blockedUsers: List<PeerUser>,
+    onBack: () -> Unit,
+    onUnblock: (String) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali") }
+            Text("Teman diblokir", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        if (blockedUsers.isEmpty()) {
+            Text("Tidak ada teman yang diblokir.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            blockedUsers.forEach { user ->
+                SettingsGroup {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(user.fullName.ifBlank { user.id }, fontWeight = FontWeight.SemiBold)
+                            Text("@${user.username.ifBlank { user.id }}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { onUnblock(user.id) }) { Text("Buka blokir") }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+    }
 }

@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.peer
+package com.sixcy.randooom.peer
 
 import android.app.Application
 import android.content.Context
@@ -25,6 +25,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,6 +42,15 @@ data class CallUiState(
     val isVideo: Boolean = false,
     val status: String = "idle", // outgoing, incoming, connecting, connected, ended
     val offerSdp: String? = null
+)
+
+data class GroupCallUiState(
+    val groupId: String = "",
+    val groupName: String = "",
+    val isVideo: Boolean = false,
+    val status: String = "active",
+    val participants: Map<String, String> = emptyMap(),
+    val speakingPeerIds: Set<String> = emptySet()
 )
 
 class PeerViewModel(application: Application) : AndroidViewModel(application) {
@@ -60,6 +72,29 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             onState = { state -> if (state.contains("connected")) _activeCall.update { it?.copy(status = "connected") } else if (state.contains("failed") || state.contains("closed")) { nativeWebRtcClose() } }
         )
     }
+
+    val groupCallManager by lazy {
+        com.sixcy.randooom.webrtc.GroupCallManager(
+            getApplication(),
+            onLocalSdp = { type, sdp, targetId, groupId, video ->
+                val payload = JSONObject().apply { put("sdp", sdp); put("type", type); put("video", video); put("groupId", groupId) }.toString()
+                val msg = PeerMessage(type = if (type == "offer") "group_call_offer" else "group_call_answer", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = targetId, groupId = groupId, content = payload)
+                publishViaNostr(msg)
+            },
+            onIce = { candidate, targetId, groupId ->
+                val payload = runCatching { JSONObject(candidate).apply { put("groupId", groupId) }.toString() }.getOrDefault(candidate)
+                val msg = PeerMessage(type = "group_call_ice", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = targetId, groupId = groupId, content = payload)
+                publishViaNostr(msg)
+            },
+            onSpeaking = { speaking ->
+                val gc = _groupCall.value ?: return@GroupCallManager
+                val me = _currentUser.value?.id.orEmpty()
+                val msg = PeerMessage(type = "group_call_speaking", senderId = me, senderName = _currentUser.value?.fullName.orEmpty(), groupId = gc.groupId, content = if (speaking) "1" else "0")
+                publishViaNostr(msg)
+                _groupCall.update { it?.copy(speakingPeerIds = if (speaking) it.speakingPeerIds + me else it.speakingPeerIds - me) }
+            }
+        )
+    }
     private fun nativeWebRtcClose() { runCatching { webRtcManager.close() }; _activeCall.value = null }
     private var nostrStarted = false
     private val prefs: SharedPreferences =
@@ -78,11 +113,13 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentUser = MutableStateFlow<PeerUser?>(null)
     val currentUser: StateFlow<PeerUser?> = _currentUser.asStateFlow()
 
-    private val _isEngineReady = MutableStateFlow(false)
-    val isEngineReady: StateFlow<Boolean> = _isEngineReady.asStateFlow()
+
 
     private val _isP2pReady = MutableStateFlow(false)
     val isP2pReady: StateFlow<Boolean> = _isP2pReady.asStateFlow()
+
+    private val _nostrRelayCount = MutableStateFlow(0)
+    val nostrRelayCount: StateFlow<Int> = _nostrRelayCount.asStateFlow()
 
     private val _isOnlineConnected = MutableStateFlow(false)
     val isOnlineConnected: StateFlow<Boolean> = _isOnlineConnected.asStateFlow()
@@ -102,6 +139,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeCall = MutableStateFlow<CallUiState?>(null)
     val activeCall: StateFlow<CallUiState?> = _activeCall.asStateFlow()
 
+    private val _groupCall = MutableStateFlow<GroupCallUiState?>(null)
+    val groupCall: StateFlow<GroupCallUiState?> = _groupCall.asStateFlow()
+
     private val _groupMessages = MutableStateFlow<List<PeerMessage>>(emptyList())
     val groupMessages: StateFlow<List<PeerMessage>> = _groupMessages.asStateFlow()
 
@@ -117,13 +157,22 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private val _archivedPrivateChats = MutableStateFlow<Set<String>>(emptySet())
     val archivedPrivateChats: StateFlow<Set<String>> = _archivedPrivateChats.asStateFlow()
 
+    private val _blockedUserIds = MutableStateFlow<Set<String>>(emptySet())
+    val blockedUserIds: StateFlow<Set<String>> = _blockedUserIds.asStateFlow()
+
     private val _typingStatus = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val typingStatus: StateFlow<Map<String, Boolean>> = _typingStatus.asStateFlow()
 
     private val _registeredAccounts = MutableStateFlow<List<PeerUser>>(emptyList())
 
     private val _peers = MutableStateFlow<List<PeerUser>>(emptyList())
-    val peers: StateFlow<List<PeerUser>> = _peers.asStateFlow()
+    val peers: StateFlow<List<PeerUser>> = combine(_peers, _nostrRelayCount) { list, relayCount ->
+        if (relayCount <= 0) {
+            list.map { it.copy(isOnline = false) }
+        } else {
+            list
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         loadRegisteredAccounts()
@@ -180,18 +229,17 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             }
             override fun onRelayState(relay: String, connected: Boolean) {
                 Log.i("PeerViewModel", "Nostr relay $relay connected=$connected")
-                if (connected) {
-                    val wasReady = _isP2pReady.value
-                    _isEngineReady.value = true
-                    _isP2pReady.value = true
-                    if (!wasReady) connectToOnlinePeers()
-                }
+                val count = nostrClient.connectedCount()
+                _nostrRelayCount.value = count
+                val hasRelay = count > 0
+                val wasReady = _isP2pReady.value
+                _isP2pReady.value = hasRelay
+                if (hasRelay && !wasReady) connectToOnlinePeers()
             }
         })
         nostrClient.connect()
         nostrClient.subscribe("randooom-${user.id}", """{"kinds":[1],"#t":["randooom"],"limit":50}""")
-        _isEngineReady.value = true
-        _isP2pReady.value = true
+        // status will become online when relay actually connects
     }
 
     private fun initPeerEngineIfReady() {
@@ -202,9 +250,14 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private fun connectToOnlinePeers() {
         if (!_isP2pReady.value) return
         val myId = _currentUser.value?.id ?: return
-        cachedRemoteUsers
+        val onlineIds = cachedRemoteUsers
             .filter { it.id != myId && it.isOnline }
-            .forEach { connectToPeer(it.id) }
+            .map { it.id.trim().lowercase() }
+            .toSet()
+        if (onlineIds.isNotEmpty()) {
+            _connectedPeerIds.update { it + onlineIds }
+            mergePeersAndFriends()
+        }
     }
 
     private fun friendlyAuthError(e: Exception?): String {
@@ -497,6 +550,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
         val archived = prefs.getStringSet("archived_private_chats", emptySet()) ?: emptySet()
         _archivedPrivateChats.value = archived.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+
+        val blocked = prefs.getStringSet("blocked_user_ids", emptySet()) ?: emptySet()
+        _blockedUserIds.value = blocked.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
     }
 
     private fun saveChatHistory() {
@@ -518,6 +574,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             prefs.edit()
                 .putString("private_messages", privateObj.toString())
                 .putStringSet("archived_private_chats", _archivedPrivateChats.value)
+                .putStringSet("blocked_user_ids", _blockedUserIds.value)
                 .apply()
         } catch (e: Exception) {
             e.printStackTrace()
@@ -527,11 +584,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private fun mergePeersAndFriends() {
         val myId = _currentUser.value?.id?.trim()?.lowercase()
         val activeIds = _connectedPeerIds.value
+        val blocked = _blockedUserIds.value
         val byId = LinkedHashMap<String, PeerUser>()
 
         for (u in cachedRemoteUsers) {
             val uid = u.id.trim().lowercase()
-            if (uid.isEmpty() || uid == myId) continue
+            if (uid.isEmpty() || uid == myId || uid in blocked) continue
             byId[uid] = u.copy(
                 id = uid,
                 username = u.username.trim().lowercase().ifEmpty { uid },
@@ -543,7 +601,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         // Include peers discovered directly via P2P even if directory snapshot hasn't arrived yet
         for (existing in _peers.value) {
             val eid = existing.id.trim().lowercase()
-            if (eid.isEmpty() || eid == myId || byId.containsKey(eid)) continue
+            if (eid.isEmpty() || eid == myId || eid in blocked || byId.containsKey(eid)) continue
             if (activeIds.contains(eid) || cachedFriendIds.contains(eid)) {
                 byId[eid] = existing.copy(
                     id = eid,
@@ -557,7 +615,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         // Guarantee saved friends always appear even before full directory loads
         for (friendId in cachedFriendIds) {
             val fid = friendId.trim().lowercase()
-            if (fid.isEmpty() || fid == myId || byId.containsKey(fid)) continue
+            if (fid.isEmpty() || fid == myId || fid in blocked || byId.containsKey(fid)) continue
             byId[fid] = PeerUser(
                 id = fid,
                 username = fid,
@@ -685,8 +743,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
 
 
-    private fun isPeerDirectlyConnected(peerId: String): Boolean =
-        _connectedPeerIds.value.contains(peerId.trim().lowercase())
+
 
 
     fun isUsernameAvailable(username: String): Boolean {
@@ -1255,12 +1312,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
         saveChatHistory()
 
-        // Prioritas P2P; fallback ke Firebase jika P2P offline
-        if (_connectedPeerIds.value.isNotEmpty()) {
-            publishViaNostr(msg)
-        } else {
-            connectToOnlinePeers()
-        }
+        // Kirim via Nostr (relay pubsub)
+        publishViaNostr(msg)
     }
 
     /** Buat grup baru: simpan metadata grup, lalu hubungkan semua anggota. */
@@ -1358,6 +1411,42 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             .addOnFailureListener { e -> onResult(false, friendlyFirestoreError(e)) }
     }
 
+    fun leaveGroup(groupId: String, onResult: (Boolean, String?) -> Unit) {
+        val me = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+        val group = _chatGroups.value.firstOrNull { it.id == groupId }
+        if (group == null) { onResult(false, "Grup tidak ditemukan."); return }
+        if (!group.memberIds.contains(me)) { onResult(false, "Anda bukan anggota grup."); return }
+        val updatedMembers = group.memberIds.filter { it != me }
+        val updatedAdmins = group.effectiveAdminIds().filter { it != me }
+        db.collection("groups").document(groupId)
+            .set(mapOf("memberIds" to updatedMembers, "adminIds" to updatedAdmins), SetOptions.merge())
+            .addOnSuccessListener {
+                _chatGroups.update { list -> list.filterNot { it.id == groupId } }
+                saveChatGroups()
+                _groupChatMessages.update { it - groupId }
+                saveGroupChatHistory()
+                onResult(true, null)
+            }
+            .addOnFailureListener { e -> onResult(false, friendlyFirestoreError(e)) }
+    }
+
+    fun deleteGroup(groupId: String, onResult: (Boolean, String?) -> Unit) {
+        val me = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+        val group = _chatGroups.value.firstOrNull { it.id == groupId }
+        if (group == null) { onResult(false, "Grup tidak ditemukan."); return }
+        if (!group.isAdmin(me)) { onResult(false, "Hanya admin yang bisa menghapus grup."); return }
+        db.collection("groups").document(groupId)
+            .delete()
+            .addOnSuccessListener {
+                _chatGroups.update { list -> list.filterNot { it.id == groupId } }
+                saveChatGroups()
+                _groupChatMessages.update { it - groupId }
+                saveGroupChatHistory()
+                onResult(true, null)
+            }
+            .addOnFailureListener { e -> onResult(false, friendlyFirestoreError(e)) }
+    }
+
     /** Kirim pesan ke grup buatan: kirim hanya ke anggota grup. */
     fun sendGroupChatMessage(
         groupId: String,
@@ -1423,18 +1512,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
         saveGroupChatHistory()
 
-        val membersJson = JSONArray().apply { group.memberIds.forEach { put(it) } }.toString()
-        val connected = _connectedPeerIds.value
-        val hasP2pTargets = group.memberIds.any { it != user.id && connected.contains(it) }
-        val allP2pTargets = group.memberIds.filter { it != user.id }.all { connected.contains(it) }
-        // Prioritas P2P; fallback ke Firebase jika P2P offline / sebagian peer offline
-        if (hasP2pTargets) {
-            publishViaNostr(msg)
-        }
-        if (!hasP2pTargets || !allP2pTargets) {
-        }
-
-        group.memberIds.filterNot { connected.contains(it) }.forEach { connectToPeer(it) }
+        // Kirim via Nostr (relay pubsub)
+        publishViaNostr(msg)
     }
 
     // --- Private Chat, Ping, Typing, Read Receipts via PeerJS P2P ---
@@ -1450,6 +1529,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val cleanTarget = targetPeerId.trim().lowercase()
         val cleanText = text.trim()
         if (cleanTarget.isEmpty() || cleanText.isEmpty()) return
+        if (_blockedUserIds.value.contains(cleanTarget)) return
 
         val msg = PeerMessage(
             type = "private",
@@ -1470,10 +1550,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
         saveChatHistory()
 
-        // Prioritas P2P; fallback ke Firebase jika P2P offline
-        if (isPeerDirectlyConnected(cleanTarget)) {
+        // Kirim via Nostr (relay pubsub)
+        if (_isP2pReady.value) {
             publishViaNostr(msg)
         } else {
+            // coba publish tetap; client akan queue bila relay belum siap
+            publishViaNostr(msg)
         }
     }
 
@@ -1500,10 +1582,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
         saveChatHistory()
 
-        // Prioritas P2P; fallback ke Firebase jika P2P offline
-        if (isPeerDirectlyConnected(cleanTarget)) {
+        // Kirim via Nostr (relay pubsub)
+        if (_isP2pReady.value) {
             publishViaNostr(msg)
         } else {
+            // coba publish tetap; client akan queue bila relay belum siap
+            publishViaNostr(msg)
         }
     }
 
@@ -1524,10 +1608,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             replyToId = cleanMsgId
         )
         applyPrivateReaction(cleanTarget, cleanMsgId, user.id, cleanEmoji)
-        // Prioritas P2P; fallback ke Firebase jika P2P offline
-        if (isPeerDirectlyConnected(cleanTarget)) {
+        // Kirim via Nostr (relay pubsub)
+        if (_isP2pReady.value) {
             publishViaNostr(msg)
         } else {
+            // coba publish tetap; client akan queue bila relay belum siap
+            publishViaNostr(msg)
         }
     }
 
@@ -1564,11 +1650,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         if (msgId.isEmpty() || cleanEmoji.isEmpty()) return
         val msg = PeerMessage(type = "reaction", senderId = user.id, senderName = user.fullName, content = cleanEmoji, replyToId = msgId)
         applyGroupReaction(PeerMessage.GLOBAL_GROUP_ID, msgId, user.id, cleanEmoji)
-        // Prioritas P2P; fallback ke Firebase jika P2P offline
-        if (_connectedPeerIds.value.isNotEmpty()) {
-            publishViaNostr(msg)
-        } else {
-        }
+        // Kirim via Nostr (relay pubsub)
+        publishViaNostr(msg)
     }
 
     fun sendGroupChatReaction(groupId: String, targetMessageId: String, emoji: String) {
@@ -1580,16 +1663,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         if (msgId.isEmpty() || cleanEmoji.isEmpty()) return
         val msg = PeerMessage(type = "reaction", groupId = cleanGroupId, senderId = user.id, senderName = user.fullName, content = cleanEmoji, replyToId = msgId)
         applyGroupReaction(cleanGroupId, msgId, user.id, cleanEmoji)
-        val membersJson = JSONArray().apply { group.memberIds.forEach { put(it) } }.toString()
-        val connected = _connectedPeerIds.value
-        val hasP2pTargets = group.memberIds.any { it != user.id && connected.contains(it) }
-        val allP2pTargets = group.memberIds.filter { it != user.id }.all { connected.contains(it) }
-        // Prioritas P2P; fallback ke Firebase jika P2P offline / sebagian peer offline
-        if (hasP2pTargets) {
-            publishViaNostr(msg)
-        }
-        if (!hasP2pTargets || !allP2pTargets) {
-        }
+        // Kirim via Nostr (relay pubsub)
+        publishViaNostr(msg)
     }
 
     fun sendPing(targetPeerId: String) {
@@ -1613,10 +1688,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
         saveChatHistory()
 
-        // Prioritas P2P; fallback ke Firebase jika P2P offline
-        if (isPeerDirectlyConnected(cleanTarget)) {
+        // Kirim via Nostr (relay pubsub)
+        if (_isP2pReady.value) {
             publishViaNostr(msg)
         } else {
+            // coba publish tetap; client akan queue bila relay belum siap
+            publishViaNostr(msg)
         }
     }
 
@@ -1626,6 +1703,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         if (_activeCall.value != null) return
         val name = _peers.value.firstOrNull { it.id == cleanTarget }?.fullName ?: cleanTarget
         _activeCall.value = CallUiState(peerId = cleanTarget, peerName = name, isVideo = video, status = "outgoing")
+        Log.i("PeerViewModel", "Start call to=$cleanTarget video=$video")
         com.sixcy.randooom.telecom.TelecomHelper.placeOutgoingCall(getApplication(), name)
         webRtcManager.startCall(cleanTarget, video)
     }
@@ -1635,6 +1713,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
         _activeCall.value = call.copy(status = "connecting")
         val offerSdp = call.offerSdp ?: return
+        runCatching { com.sixcy.randooom.telecom.RandooomConnectionService.currentConnection?.setActive() }
         webRtcManager.acceptOffer(call.peerId, offerSdp, call.isVideo)
     }
 
@@ -1643,7 +1722,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
         val msg = PeerMessage(type = "call_reject", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = call.peerId, content = "rejected")
         publishViaNostr(msg)
-        runCatching { webRtcManager.close() }; _activeCall.value = null
+        runCatching { webRtcManager.close() }
+        runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
+        _activeCall.value = null
     }
 
     fun endCall() {
@@ -1653,7 +1734,27 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             val msg = PeerMessage(type = "call_end", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = call.peerId, content = "")
             publishViaNostr(msg)
         }
-        runCatching { webRtcManager.close() }; _activeCall.value = null
+        runCatching { webRtcManager.close() }
+        runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
+        _activeCall.value = null
+    }
+
+    fun startGroupCall(groupId: String, video: Boolean) {
+        val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: return
+        val myId = _currentUser.value?.id ?: return
+        if (_groupCall.value != null) return
+        _groupCall.value = GroupCallUiState(groupId = groupId, groupName = group.name, isVideo = video, status = "active", participants = mapOf(myId to (_currentUser.value?.fullName ?: myId)))
+        groupCallManager.start(groupId, video)
+        val msg = PeerMessage(type = "group_call_join", senderId = myId, senderName = _currentUser.value?.fullName.orEmpty(), groupId = groupId, content = if (video) "video" else "audio")
+        publishViaNostr(msg)
+    }
+
+    fun leaveGroupCall() {
+        val call = _groupCall.value ?: return
+        val myId = _currentUser.value?.id ?: return
+        publishViaNostr(PeerMessage(type = "group_call_leave", senderId = myId, senderName = _currentUser.value?.fullName.orEmpty(), groupId = call.groupId, content = ""))
+        runCatching { groupCallManager.close() }
+        _groupCall.value = null
     }
 
     fun sendTypingStatus(targetPeerId: String, isTyping: Boolean) {
@@ -1866,6 +1967,26 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         saveChatHistory()
     }
 
+    fun blockUser(userId: String) {
+        val clean = userId.trim().lowercase()
+        if (clean.isEmpty()) return
+        _blockedUserIds.update { it + clean }
+        _friendRequests.update { it.filterNot { id -> id.equals(clean, true) } }
+        _connectedPeerIds.update { it - clean }
+        mergePeersAndFriends()
+        saveChatHistory()
+    }
+
+    fun unblockUser(userId: String) {
+        val clean = userId.trim().lowercase()
+        if (clean.isEmpty()) return
+        _blockedUserIds.update { it - clean }
+        saveChatHistory()
+        mergePeersAndFriends()
+    }
+
+    fun isUserBlocked(userId: String): Boolean = _blockedUserIds.value.contains(userId.trim().lowercase())
+
     fun clearAllChats() {
         _groupMessages.value = emptyList()
         _groupChatMessages.value = emptyMap()
@@ -1874,62 +1995,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         saveGroupChatHistory()
     }
 
-    // --- PeerBridgeListener callbacks (invoked on JS bridge thread) ---
 
-    private fun onEngineReady() {
-        _isEngineReady.value = true
-        initPeerEngineIfReady()
-    }
-
-    private fun onPeerOpened(peerId: String, name: String) {
-        _isP2pReady.value = true
-        _onlineError.value = null
-        connectToOnlinePeers()
-    }
-
-    private fun onPeerDiscovered(peerId: String, name: String) {
-        val cleanId = peerId.trim().lowercase()
-        if (cleanId.isEmpty() || cleanId == _currentUser.value?.id) return
-
-        _connectedPeerIds.update { it + cleanId }
-        _peers.update { current ->
-            if (current.any { it.id == cleanId }) {
-                current.map {
-                    if (it.id == cleanId) it.copy(fullName = name.ifBlank { it.fullName }, isOnline = true) else it
-                }
-            } else {
-                current + PeerUser(
-                    id = cleanId,
-                    username = cleanId,
-                    fullName = name.ifBlank { cleanId },
-                    isOnline = true,
-                    isFriend = cachedFriendIds.contains(cleanId)
-                )
-            }
-        }
-        mergePeersAndFriends()
-    }
-
-    private fun onConnectionStatusChanged(peerId: String, isConnected: Boolean) {
-        val cleanId = peerId.trim().lowercase()
-        _connectedPeerIds.update { current ->
-            if (isConnected) current + cleanId else current - cleanId
-        }
-        mergePeersAndFriends()
-
-        if (!isConnected && cleanId.isNotEmpty() && cleanId != _currentUser.value?.id) {
-            val shouldRetry = _peers.value.any { it.id == cleanId && (it.isOnline || it.isFriend) }
-            if (shouldRetry) {
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    if (_isP2pReady.value && !_connectedPeerIds.value.contains(cleanId)) {
-                        connectToPeer(cleanId)
-                    }
-                }, 2000)
-            }
-        } else if (isConnected && cleanId.isNotEmpty()) {
-            flushPendingPrivateMessages(cleanId)
-        }
-    }
 
     private fun notifyIncoming(msg: PeerMessage, isGroup: Boolean, groupName: String? = null, notifType: String? = null) {
         val myId = _currentUser.value?.id ?: return
@@ -1962,16 +2028,19 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun onMessageReceived(jsonStr: String) {
-        val msg = PeerMessage.parseJson(jsonStr) ?: return
-        processIncomingMessage(msg)
-    }
+
 
 
     private fun processIncomingMessage(msg: PeerMessage) {
         val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
         val senderId = msg.senderId.trim().lowercase()
         val isFromSelf = senderId.isNotEmpty() && senderId == myId
+        if (!isFromSelf && senderId.isNotEmpty() && _blockedUserIds.value.contains(senderId)) {
+            return
+        }
+        if (!isFromSelf && senderId.isNotEmpty() && senderId != "system" && _isP2pReady.value) {
+            _connectedPeerIds.update { it + senderId }
+        }
 
         when (msg.type) {
             "call_offer" -> {
@@ -1980,8 +2049,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 val sdp = payload?.optString("sdp").orEmpty()
                 val isVideo = payload?.optBoolean("video", false) ?: false
                 val name = _peers.value.firstOrNull { it.id == senderId }?.fullName ?: senderId
+                Log.i("PeerViewModel", "Incoming call_offer from=$senderId video=$isVideo sdp=${sdp.length}")
                 _activeCall.value = CallUiState(peerId = senderId, peerName = name, isVideo = isVideo, status = "incoming", offerSdp = sdp)
-        com.sixcy.randooom.telecom.TelecomHelper.addIncomingCall(getApplication(), name, isVideo)
+                com.sixcy.randooom.telecom.TelecomHelper.addIncomingCall(getApplication(), name, isVideo)
             }
             "call_answer" -> {
                 if (isFromSelf) return
@@ -1990,6 +2060,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 if (sdp.isNotBlank()) {
                     webRtcManager.setRemoteAnswer(sdp)
                     _activeCall.update { it?.copy(status = "connected") }
+                    runCatching { com.sixcy.randooom.telecom.RandooomConnectionService.currentConnection?.setActive() }
                 }
             }
             "call_ice" -> {
@@ -2000,7 +2071,67 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             }
             "call_reject", "call_end" -> {
                 if (isFromSelf) return
-                runCatching { webRtcManager.close() }; _activeCall.value = null
+                runCatching { webRtcManager.close() }
+                runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
+                _activeCall.value = null
+            }
+            "group_call_join" -> {
+                if (isFromSelf) return
+                val gid = msg.groupId ?: return
+                val active = _groupCall.value
+                if (active != null && active.groupId == gid) {
+                    val name = msg.senderName.ifBlank { senderId }
+                    _groupCall.update { it?.copy(participants = it.participants + (senderId to name)) }
+                    // Existing participant creates offer to the joiner
+                    runCatching { groupCallManager.createOfferTo(senderId) }
+                }
+            }
+            "group_call_offer" -> {
+                if (isFromSelf) return
+                val gid = msg.groupId ?: return
+                val active = _groupCall.value ?: return
+                if (active.groupId != gid) return
+                val payload = runCatching { JSONObject(msg.content) }.getOrNull() ?: return
+                val sdp = payload.optString("sdp")
+                if (sdp.isNotBlank()) {
+                    val name = msg.senderName.ifBlank { senderId }
+                    _groupCall.update { it?.copy(participants = it.participants + (senderId to name)) }
+                    runCatching { groupCallManager.handleOffer(senderId, sdp) }
+                }
+            }
+            "group_call_answer" -> {
+                if (isFromSelf) return
+                val gid = msg.groupId ?: return
+                val active = _groupCall.value ?: return
+                if (active.groupId != gid) return
+                val payload = runCatching { JSONObject(msg.content) }.getOrNull() ?: return
+                val sdp = payload.optString("sdp")
+                if (sdp.isNotBlank()) runCatching { groupCallManager.handleAnswer(senderId, sdp) }
+            }
+            "group_call_ice" -> {
+                if (isFromSelf) return
+                val gid = msg.groupId ?: return
+                val active = _groupCall.value ?: return
+                if (active.groupId != gid) return
+                val cand = runCatching { JSONObject(msg.content) }.getOrNull() ?: return
+                val c = cand.optString("candidate")
+                if (c.isNotBlank()) runCatching { groupCallManager.addIce(senderId, c, cand.optString("sdpMid","0"), cand.optInt("sdpMLineIndex",0)) }
+            }
+            "group_call_leave" -> {
+                if (isFromSelf) return
+                val gid = msg.groupId ?: return
+                val active = _groupCall.value ?: return
+                if (active.groupId != gid) return
+                runCatching { groupCallManager.removePeer(senderId) }
+                _groupCall.update { it?.copy(participants = it.participants - senderId, speakingPeerIds = it.speakingPeerIds - senderId) }
+            }
+            "group_call_speaking" -> {
+                if (isFromSelf) return
+                val gid = msg.groupId ?: return
+                val active = _groupCall.value ?: return
+                if (active.groupId != gid) return
+                val speaking = msg.content == "1"
+                _groupCall.update { it?.copy(speakingPeerIds = if (speaking) it.speakingPeerIds + senderId else it.speakingPeerIds - senderId) }
             }
             "reaction" -> {
                 if (isFromSelf) {
@@ -2055,12 +2186,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     if (isNew) {
                         notifyIncoming(incoming, isGroup = false)
                         saveChatHistory()
-                        // Prioritas P2P; fallback ke Firebase jika P2P offline
+                        // Kirim receipt via Nostr
                         val receipt = PeerMessage(type = "receipt", senderId = myId, senderName = "", targetId = friendId, content = msg.id, msgStatus = "delivered")
-                        if (isPeerDirectlyConnected(friendId)) {
-                            publishViaNostr(receipt)
-                        } else {
-                        }
+                        publishViaNostr(receipt)
                     }
                 }
             }
@@ -2086,10 +2214,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                         content = msg.id,
                         msgStatus = "delivered"
                     )
-                    if (isPeerDirectlyConnected(friendId)) {
-                        publishViaNostr(receipt)
-                    } else {
-                    }
+                    publishViaNostr(receipt)
                 }
             }
             "typing" -> {
@@ -2127,53 +2252,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    private fun onError(errorType: String, message: String) {
-        if (errorType == "disconnected" || errorType == "network") {
-            _isP2pReady.value = false
-        }
-        // Avoid noisy toast for expected offline target peer during auto-connect
-        if (errorType == "call-error") {
-            com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
-            _activeCall.value = null
-            _callError.value = message.ifBlank { "Panggilan gagal terhubung." }
-            return
-        }
-        if (errorType != "peer-unavailable") {
-            _onlineError.value = "Koneksi chat ($errorType): $message"
-        }
-    }
 
-    private fun onIncomingCall(peerId: String, isVideo: Boolean) {
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            val name = _peers.value.firstOrNull { it.id == peerId }?.fullName ?: peerId
-            _activeCall.value = CallUiState(peerId = peerId, peerName = name, isVideo = isVideo, status = "incoming")
-            com.sixcy.randooom.notif.ChatNotifications.showIncomingCallNotification(
-                getApplication(),
-                callerName = name,
-                isVideo = isVideo
-            )
-        }
-    }
-
-    private fun onCallState(peerId: String, state: String, isVideo: Boolean) {
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            when (state) {
-                "ended" -> {
-                    com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
-                    _activeCall.value = null
-                }
-                "connected" -> {
-                    com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
-                    val name = _peers.value.firstOrNull { it.id == peerId }?.fullName ?: peerId
-                    _activeCall.value = CallUiState(peerId = peerId, peerName = name, isVideo = isVideo, status = state)
-                }
-                "outgoing", "connecting" -> {
-                    val name = _peers.value.firstOrNull { it.id == peerId }?.fullName ?: peerId
-                    _activeCall.value = CallUiState(peerId = peerId, peerName = name, isVideo = isVideo, status = state)
-                }
-            }
-        }
-    }
 
     fun checkGitHubUpdate(onResult: (hasUpdate: Boolean, latestVersion: String, message: String, downloadUrl: String) -> Unit) {
         viewModelScope.launch {
