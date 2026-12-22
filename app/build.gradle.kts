@@ -34,6 +34,7 @@ android {
         release {
             // Tag lama global chat: randooom-v3 (jangan dipakai lagi untuk chat global; simpan untuk rollback/manual debug)
             buildConfigField("String", "GLOBAL_CHAT_TAG", "\"randooom-v3-v2\"")
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
