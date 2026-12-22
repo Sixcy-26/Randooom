@@ -409,6 +409,8 @@ class MainActivity : AppCompatActivity() {
                                 val blockedUsers = peers.filter { blockedUserIds.contains(it.id) } +
                                     blockedUserIds.filter { id -> peers.none { it.id == id } }.map { id -> com.sixcy.randooom.peer.PeerUser(id = id, username = id, fullName = id) }
                                 val isCreatingBackup by viewModel.isCreatingBackup.collectAsState()
+                                val isDeletingEvents by viewModel.isDeletingEvents.collectAsState()
+                                val settingsScope = androidx.compose.runtime.rememberCoroutineScope()
                                 SettingsScreen(
                                     currentUser = currentUser,
                                     currentThemeMode = currentThemeMode,
@@ -437,6 +439,13 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     onClearAllChats = {
                                         viewModel.clearAllChats()
+                                    },
+                                    isDeletingEvents = isDeletingEvents,
+                                    onRequestDeleteMyRelayEvents = { onMessage ->
+                                        settingsScope.launch {
+                                            val result = viewModel.requestDeleteMyRelayEvents(targetKinds = null) { count -> count > 0 }
+                                            onMessage(result.message)
+                                        }
                                     },
                                     onCreateEncryptedBackup = { password ->
                                         viewModel.createEncryptedNsecBackup(password)

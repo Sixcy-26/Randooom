@@ -66,8 +66,7 @@ object AppUpdateChecker {
                     UpdateInfo(false, currentVersion, "", "")
                 }
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {
             UpdateInfo(false, currentVersion, "", "")
         }
     }

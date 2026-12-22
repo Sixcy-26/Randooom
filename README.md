@@ -30,6 +30,12 @@ Identitas, presence, signaling chat, dan pertukaran pesan menggunakan **Nostr re
 - **Notifikasi & Keep-Alive:** Notifikasi pesan/panggilan dengan foreground service agar jaringan tetap aktif.
 - **Backup & Restore Akun & Chat:** Simpan/pulihkan file cadangan terenkripsi (NIP-49 & SAF Google Drive).
 
+## Changelog v2.1.5
+
+- Pemisahan kanal chat global baru (debug/release terpisah) agar riwayat global lama tidak tercampur.
+- Perbaikan duplikasi pesan masuk (parser pesan) dan peningkatan stabilitas relay/tag Nostr.
+- Perbaikan alur penghapusan event Nostr (NIP-09) dengan konfirmasi/status yang lebih jelas.
+
 ## Changelog v2.1.4 (Nostr Migration & Security Hardening)
 
 ### Auth / Cadangan Akun & Onboarding
@@ -98,3 +104,4 @@ Identitas, presence, signaling chat, dan pertukaran pesan menggunakan **Nostr re
 ## Pengembang
 
 Dikembangkan oleh **Muhammad Andhika Widyatna (Sixcy)**.
+

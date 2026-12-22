@@ -9,14 +9,14 @@ import javax.crypto.spec.SecretKeySpec
 object EncryptionHelper {
     private const val KEY_ALGORITHM = "AES"
     private const val LEGACY_CIPHER = "AES/ECB/PKCS5Padding"
-    const val DEFAULT_SECRET = "RandooomSecureP2P"
+    const val DEFAULT_SECRET = "RandooomSecureP2P_v3"
     const val V2_GCM_PREFIX = "enc:v2:gcm:"
     private const val GCM_IV_LEN = 12
     private val BASE64_REGEX = Regex("^[A-Za-z0-9+/=]+$")
     private val secureRandom = SecureRandom()
 
     private fun getKey(secret: String = DEFAULT_SECRET): SecretKeySpec {
-        val padded = (secret + "0123456789abcdef").take(32).toByteArray(Charsets.UTF_8)
+        val padded = (secret + "0123456789abcdef").take(16).toByteArray(Charsets.UTF_8)
         return SecretKeySpec(padded, KEY_ALGORITHM)
     }
 
@@ -64,14 +64,14 @@ object EncryptionHelper {
      */
     fun secretForPeers(userA: String, userB: String): String {
         val sorted = listOf(userA.trim().lowercase(), userB.trim().lowercase()).sorted()
-        return "randooom_e2ee_dm_${sorted[0]}_${sorted[1]}"
+        return "randooom_v3_e2ee_dm_${sorted[0]}_${sorted[1]}"
     }
 
     /**
      * Derive deterministic End-to-End Encryption key for group chat conversations.
      */
     fun secretForGroup(groupId: String): String {
-        return "randooom_e2ee_group_${groupId.trim().lowercase()}"
+        return "randooom_v3_e2ee_group_${groupId.trim().lowercase()}"
     }
 
     /**

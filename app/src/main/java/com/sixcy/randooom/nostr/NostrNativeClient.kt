@@ -1,27 +1,45 @@
 ﻿package com.sixcy.randooom.nostr
 
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
+data class RelayOkResult(
+    val accepted: Boolean,
+    val message: String,
+    val timeout: Boolean = false,
+    val sendFailed: Boolean = false
+)
+
 class NostrNativeClient(
     private val relays: List<String> = listOf(
         "wss://relay.damus.io",
         "wss://nos.lol",
-        "wss://relay.nostr.band",
+        "wss://relay.primal.net",
         "wss://relay.snort.social",
-        "wss://relay.primal.net"
+        "wss://purplepag.es"
     )
 ) {
     interface Listener {
         fun onEvent(relay: String, eventJson: JSONObject)
         fun onRelayState(relay: String, connected: Boolean)
     }
+
+    private data class QueryCollector(
+        val subId: String,
+        val events: MutableList<JSONObject> = mutableListOf(),
+        val done: CompletableDeferred<List<JSONObject>> = CompletableDeferred()
+    )
 
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -36,6 +54,8 @@ class NostrNativeClient(
     private val pendingPublishes = CopyOnWriteArrayList<String>()
     private val reconnectAttempts = ConcurrentHashMap<String, Int>()
     private val reconnecting = ConcurrentHashMap.newKeySet<String>()
+    private val okWaiters = ConcurrentHashMap<String, CompletableDeferred<RelayOkResult>>()
+    private val queryCollectors = ConcurrentHashMap<String, QueryCollector>()
     @Volatile private var closed = false
 
     fun addListener(listener: Listener) { listeners.add(listener) }
@@ -45,6 +65,8 @@ class NostrNativeClient(
         closed = false
         relays.forEach { url -> connectRelay(url) }
     }
+
+    fun relayUrls(): List<String> = relays.toList()
 
     private fun connectRelay(url: String) {
         if (closed) return
@@ -78,6 +100,7 @@ class NostrNativeClient(
                     sockets.remove(url)
                     connected.remove(url)
                     reconnecting.remove(url)
+                    failPendingForRelay(url, "Koneksi relay terputus.")
                     listeners.forEach { runCatching { it.onRelayState(url, false) } }
                     scheduleReconnect(url)
                 }
@@ -86,6 +109,7 @@ class NostrNativeClient(
                     sockets.remove(url)
                     connected.remove(url)
                     reconnecting.remove(url)
+                    failPendingForRelay(url, "Koneksi relay gagal.")
                     listeners.forEach { runCatching { it.onRelayState(url, false) } }
                     Log.w("NostrNativeClient", "Relay failure $url: ${t.message}")
                     scheduleReconnect(url)
@@ -94,8 +118,19 @@ class NostrNativeClient(
         } catch (e: Exception) {
             connected.remove(url)
             reconnecting.remove(url)
+            failPendingForRelay(url, "Koneksi relay gagal.")
             Log.w("NostrNativeClient", "Relay connect error $url: ${e.message}")
             scheduleReconnect(url)
+        }
+    }
+
+    private fun failPendingForRelay(relay: String, message: String) {
+        val prefix = "$relay|"
+        okWaiters.entries.toList().forEach { (key, waiter) ->
+            if (key.startsWith(prefix) && !waiter.isCompleted) {
+                waiter.complete(RelayOkResult(accepted = false, message = message, sendFailed = true))
+                okWaiters.remove(key)
+            }
         }
     }
 
@@ -109,7 +144,7 @@ class NostrNativeClient(
                 Thread.sleep(delayMs)
                 if (!closed && !connected.contains(url)) connectRelay(url)
             } catch (_: Exception) {}
-        }.apply { isDaemon = true; name = "nostr-reconnect" }.start()
+        }.apply { isDaemon = true; name = "nostr-v3-reconnect" }.start()
     }
 
     private fun flushPending(ws: WebSocket) {
@@ -126,10 +161,29 @@ class NostrNativeClient(
             val arr = JSONArray(text)
             when (arr.optString(0)) {
                 "EVENT" -> {
+                    val subId = arr.optString(1, "")
                     val event = arr.optJSONObject(2) ?: return
+                    val collector = queryCollectors[subId]
+                    if (collector != null) {
+                        synchronized(collector.events) { collector.events.add(event) }
+                    }
                     listeners.forEach { runCatching { it.onEvent(relay, event) } }
                 }
-                "OK" -> Log.d("NostrNativeClient", "OK $relay: $text")
+                "OK" -> {
+                    val eventId = arr.optString(1, "")
+                    val accepted = arr.optBoolean(2, false)
+                    val message = arr.optString(3, "")
+                    val waiter = okWaiters.remove("$relay|$eventId")
+                    if (waiter != null && !waiter.isCompleted) {
+                        waiter.complete(RelayOkResult(accepted = accepted, message = message))
+                    }
+                    Log.d("NostrNativeClient", "OK $relay accepted=$accepted")
+                }
+                "EOSE" -> {
+                    // Biarkan timeout yang menyelesaikan agar event dari relay lain tetap terkumpul.
+                    val subId = arr.optString(1, "")
+                    queryCollectors[subId] ?: return
+                }
                 "NOTICE" -> Log.w("NostrNativeClient", "NOTICE $relay: ${arr.optString(1)}")
             }
         } catch (e: Exception) {
@@ -169,11 +223,97 @@ class NostrNativeClient(
         }
     }
 
+    suspend fun publishAndAwaitOk(eventJson: JSONObject, timeoutMs: Long = 8000L): Map<String, RelayOkResult> = withContext(Dispatchers.IO) {
+        val eventId = eventJson.optString("id", "").trim()
+        val msg = JSONArray().put("EVENT").put(eventJson).toString()
+        val targets = relays.toList()
+        if (eventId.isBlank()) {
+            return@withContext targets.associateWith { RelayOkResult(accepted = false, message = "ID event tidak valid.", sendFailed = true) }
+        }
+
+        val waiters = mutableMapOf<String, CompletableDeferred<RelayOkResult>>()
+        targets.forEach { relay ->
+            val d = CompletableDeferred<RelayOkResult>()
+            waiters[relay] = d
+            okWaiters["$relay|$eventId"] = d
+        }
+
+        for (relay in targets) {
+            val ws = sockets[relay]
+            val isConnected = connected.contains(relay) && ws != null
+            if (!isConnected) {
+                val waiter = waiters[relay]
+                if (waiter != null && !waiter.isCompleted) {
+                    waiter.complete(RelayOkResult(accepted = false, message = "Relay belum terhubung.", sendFailed = true))
+                }
+                okWaiters.remove("$relay|$eventId")
+                connectRelay(relay)
+                continue
+            }
+            val sent = runCatching { ws!!.send(msg) }.getOrDefault(false)
+            if (!sent) {
+                val waiter = waiters[relay]
+                if (waiter != null && !waiter.isCompleted) {
+                    waiter.complete(RelayOkResult(accepted = false, message = "Gagal mengirim ke relay.", sendFailed = true))
+                }
+                okWaiters.remove("$relay|$eventId")
+            }
+        }
+
+        val results = mutableMapOf<String, RelayOkResult>()
+        for ((relay, waiter) in waiters) {
+            val result = withTimeoutOrNull(timeoutMs) { waiter.await() }
+                ?: RelayOkResult(accepted = false, message = "Relay tidak merespons tepat waktu.", timeout = true)
+            okWaiters.remove("$relay|$eventId")
+            results[relay] = result
+        }
+        results
+    }
+
+    suspend fun queryEvents(filterJson: String, timeoutMs: Long = 8000L): List<JSONObject> = withContext(Dispatchers.IO) {
+        val subId = "q-${UUID.randomUUID().toString().take(8)}"
+        val collector = QueryCollector(subId)
+        queryCollectors[subId] = collector
+
+        val req = """["REQ","$subId",$filterJson]"""
+        var sentAny = false
+        sockets.forEach { (url, ws) ->
+            if (connected.contains(url)) {
+                val ok = runCatching { ws.send(req) }.getOrDefault(false)
+                if (ok) sentAny = true
+            }
+        }
+        if (!sentAny) {
+            queryCollectors.remove(subId)
+            return@withContext emptyList()
+        }
+
+        val result = withTimeoutOrNull(timeoutMs) { collector.done.await() }
+            ?: synchronized(collector.events) { collector.events.toList() }
+
+        runCatching {
+            val closeMsg = """["CLOSE","$subId"]"""
+            sockets.forEach { (url, ws) -> if (connected.contains(url)) runCatching { ws.send(closeMsg) } }
+        }
+        queryCollectors.remove(subId)
+
+        val dedup = LinkedHashMap<String, JSONObject>()
+        for (ev in result) {
+            val id = ev.optString("id", "")
+            if (id.isNotBlank()) dedup[id] = ev else dedup[UUID.randomUUID().toString()] = ev
+        }
+        dedup.values.toList()
+    }
+
     fun hasConnectedRelay(): Boolean = connected.isNotEmpty()
     fun connectedCount(): Int = connected.size
 
     fun close() {
         closed = true
+        okWaiters.values.forEach { if (!it.isCompleted) it.complete(RelayOkResult(false, "Klien ditutup.", sendFailed = true)) }
+        okWaiters.clear()
+        queryCollectors.values.forEach { if (!it.done.isCompleted) it.done.complete(emptyList()) }
+        queryCollectors.clear()
         sockets.values.forEach { runCatching { it.close(1000, "bye") }; runCatching { it.cancel() } }
         sockets.clear()
         connected.clear()

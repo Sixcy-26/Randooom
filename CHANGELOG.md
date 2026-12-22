@@ -1,5 +1,12 @@
 # Changelog Randooom
 
+## v2.1.5 (Stabilitas Relay & Penghapusan Event Nostr)
+
+- Pemisahan kanal chat global baru (debug/release terpisah) agar riwayat global lama tidak tercampur.
+- Perbaikan duplikasi pesan masuk (parser pesan) dan peningkatan stabilitas relay/tag Nostr.
+- Perbaikan alur penghapusan event Nostr (NIP-09) dengan konfirmasi/status yang lebih jelas.
+- Update versi aplikasi ke `2.1.5` (`versionCode 13`).
+
 ## v2.1.4 (Nostr Migration & Security Hardening)
 
 ### Auth / Cadangan Akun & Onboarding

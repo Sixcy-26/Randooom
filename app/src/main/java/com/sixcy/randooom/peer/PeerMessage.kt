@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.peer
+package com.sixcy.randooom.peer
 
 import org.json.JSONObject
 import java.util.UUID
@@ -18,7 +18,8 @@ data class PeerMessage(
     val replyToId: String? = null,
     val replyToName: String? = null,
     val replyToContent: String? = null,
-    val reactions: Map<String, String> = emptyMap() // userId -> emoji
+    val reactions: Map<String, String> = emptyMap(), // userId -> emoji
+    val nostrEventId: String? = null
 ) {
     fun toWireJson(secret: String = EncryptionHelper.DEFAULT_SECRET): String = toJson(secret)
 
@@ -47,6 +48,7 @@ data class PeerMessage(
             reactions.forEach { (k, v) -> r.put(k, v) }
             json.put("reactions", r)
         }
+        if (!nostrEventId.isNullOrBlank()) json.put("nostrEventId", nostrEventId)
         return json.toString()
     }
 
@@ -68,6 +70,7 @@ data class PeerMessage(
         if (replyToName != null) map["replyToName"] = replyToName
         if (replyToContent != null) map["replyToContent"] = EncryptionHelper.encrypt(replyToContent, secret)
         if (reactions.isNotEmpty()) map["reactions"] = reactions
+        if (!nostrEventId.isNullOrBlank()) map["nostrEventId"] = nostrEventId
         return map
     }
 
@@ -92,9 +95,7 @@ data class PeerMessage(
                     val value = v?.toString()?.trim().orEmpty()
                     if (key.isNotEmpty() && value.isNotEmpty()) reactions[key] = value
                 }
-                is String -> {
-                    // ignore legacy string format
-                }
+                is String -> {}
             }
             val rawContent = data["content"] as? String ?: data["text"] as? String ?: ""
             val rawReplyContent = data["replyToContent"] as? String
@@ -131,7 +132,8 @@ data class PeerMessage(
                 replyToId = data["replyToId"] as? String,
                 replyToName = data["replyToName"] as? String,
                 replyToContent = rawReplyContent?.let { EncryptionHelper.decryptAuto(it, activeSecret) },
-                reactions = reactions
+                reactions = reactions,
+                nostrEventId = (data["nostrEventId"] as? String)?.takeIf { it.isNotBlank() }
             )
         }
 
@@ -166,7 +168,7 @@ data class PeerMessage(
                     id = json.optString("id", UUID.randomUUID().toString()),
                     type = json.optString("type", "group"),
                     senderId = sender,
-                    senderName = json.optString("senderName", "Unknown"),
+                    senderName = json.optString("senderName", sender.take(8).ifEmpty { "Unknown" }),
                     senderUsername = json.optString("senderUsername", ""),
                     targetId = target,
                     groupId = group,
@@ -177,10 +179,10 @@ data class PeerMessage(
                     replyToId = if (json.has("replyToId") && !json.isNull("replyToId")) json.getString("replyToId") else null,
                     replyToName = if (json.has("replyToName") && !json.isNull("replyToName")) json.getString("replyToName") else null,
                     replyToContent = rawReplyContent?.let { EncryptionHelper.decryptAuto(it, activeSecret) },
-                    reactions = reactions
+                    reactions = reactions,
+                    nostrEventId = json.optString("nostrEventId", "").takeIf { it.isNotBlank() }
                 )
-            } catch (e: Exception) {
-                e.printStackTrace()
+            } catch (_: Exception) {
                 null
             }
         }

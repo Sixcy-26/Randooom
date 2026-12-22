@@ -11,8 +11,8 @@ android {
         applicationId = "com.sixcy.randooom"
         minSdk = 26
         targetSdk = 37
-        versionCode = 12
-        versionName = "2.1.4"
+        versionCode = 13
+        versionName = "2.1.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -27,7 +27,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Tag lama global chat: randooom-v3 (jangan dipakai lagi untuk chat global; simpan untuk rollback/manual debug)
+            buildConfigField("String", "GLOBAL_CHAT_TAG", "\"randooom-v3-dev\"")
+        }
         release {
+            // Tag lama global chat: randooom-v3 (jangan dipakai lagi untuk chat global; simpan untuk rollback/manual debug)
+            buildConfigField("String", "GLOBAL_CHAT_TAG", "\"randooom-v3-v2\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

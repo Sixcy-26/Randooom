@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.peer
+package com.sixcy.randooom.peer
 
 import android.app.Application
 import android.content.Context
@@ -46,6 +46,11 @@ data class GroupCallUiState(
 )
 
 class PeerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private companion object {
+        // Tipe pesan yang termasuk kanal chat global (bukan DM/grup custom).
+        val GLOBAL_CHAT_MESSAGE_TYPES = setOf("group", "image", "video", "ping", "reaction", "file", "audio")
+    }
 
     private val nostrClient = NostrNativeClient()
     private val nostrSigner by lazy { NostrSignerManager(getApplication()) }
@@ -102,6 +107,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRestoringBackup = MutableStateFlow(false)
     val isRestoringBackup: StateFlow<Boolean> = _isRestoringBackup
 
+    private val _isDeletingEvents = MutableStateFlow(false)
+    val isDeletingEvents: StateFlow<Boolean> = _isDeletingEvents.asStateFlow()
+
     private val _currentUser = MutableStateFlow<PeerUser?>(null)
     val currentUser: StateFlow<PeerUser?> = _currentUser.asStateFlow()
 
@@ -140,8 +148,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     val filteredGroupMessages: StateFlow<List<PeerMessage>> = combine(_groupMessages, _currentUser) { msgs, user ->
         if (user == null) return@combine emptyList()
-        val createdAt = prefs.getLong("account_created_at", 0L)
-        if (createdAt <= 0L) msgs else msgs.filter { it.timestamp >= createdAt }
+        var createdAt = prefs.getLong("account_created_at", 0L)
+        if (createdAt <= 0L) {
+            createdAt = System.currentTimeMillis()
+            prefs.edit().putLong("account_created_at", createdAt).apply()
+        }
+        msgs.filter { it.timestamp >= createdAt }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _chatGroups = MutableStateFlow<List<ChatGroup>>(emptyList())
@@ -175,6 +187,48 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         prefs.edit().remove("last_backup_payload").apply() // cleanup legacy sensitive payload
+        val resetV2Done = prefs.getBoolean("chat_v2_eventid_reset_done", false)
+        if (!resetV2Done) {
+            prefs.edit()
+                .remove("group_messages")
+                .remove("private_messages")
+                .remove("group_chat_messages")
+                .remove("archived_private_chats")
+                .putLong("chat_relay_cutoff_ms", System.currentTimeMillis())
+                .putBoolean("chat_v2_eventid_reset_done", true)
+                .apply()
+        } else if (!prefs.contains("chat_relay_cutoff_ms")) {
+            prefs.edit().putLong("chat_relay_cutoff_ms", System.currentTimeMillis()).apply()
+        }
+
+        // Migrasi v3: ganti namespace/relay Nostr baru, buang data server lama agar tidak masuk lagi.
+        val resetV3Done = prefs.getBoolean("nostr_v3_namespace_reset_done", false)
+        if (!resetV3Done) {
+            val editor = prefs.edit()
+            editor.remove("group_messages")
+            editor.remove("private_messages")
+            editor.remove("group_chat_messages")
+            editor.remove("archived_private_chats")
+            editor.remove("chat_groups")
+            editor.remove("registered_accounts")
+            // Hapus cache teman/request lama yang berasal dari jaringan Nostr lama
+            prefs.all.keys
+                .filter { it.startsWith("friends_") || it.startsWith("friend_reqs_") }
+                .forEach { editor.remove(it) }
+            editor.putLong("chat_relay_cutoff_ms", System.currentTimeMillis())
+            editor.putBoolean("nostr_v3_namespace_reset_done", true)
+            editor.apply()
+        }
+
+        // Migrasi kanal chat global baru (debug/release dipisah): bersihkan hanya riwayat global lokal lama.
+        val globalTagResetKey = "global_chat_tag_reset_${com.sixcy.randooom.BuildConfig.GLOBAL_CHAT_TAG}"
+        val globalTagResetDone = prefs.getBoolean(globalTagResetKey, false)
+        if (!globalTagResetDone) {
+            prefs.edit()
+                .remove("group_messages")
+                .putBoolean(globalTagResetKey, true)
+                .apply()
+        }
         loadRegisteredAccounts()
         loadChatHistory()
         loadChatGroups()
@@ -185,18 +239,57 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     fun clearOnlineError() { _onlineError.value = null }
     fun clearCallError() { _callError.value = null }
 
-    private fun publishViaNostr(msg: PeerMessage) {
-        try {
+    private fun globalChatTag(): String = com.sixcy.randooom.BuildConfig.GLOBAL_CHAT_TAG
+
+    private fun isGlobalChatMessage(msg: PeerMessage): Boolean {
+        val gid = msg.groupId?.trim().orEmpty()
+        val target = msg.targetId?.trim().orEmpty()
+        val isGlobalRoom = gid.isEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID
+        return target.isEmpty() && isGlobalRoom && msg.type in GLOBAL_CHAT_MESSAGE_TYPES
+    }
+
+    private fun hasAcceptedAppTag(eventJson: JSONObject): Boolean {
+        val tags = eventJson.optJSONArray("tags") ?: return false
+        for (i in 0 until tags.length()) {
+            val tag = tags.optJSONArray(i) ?: continue
+            if (tag.optString(0) == "t") {
+                val value = tag.optString(1)
+                if (value == NostrSignerManager.APP_TAG || value == globalChatTag()) return true
+            }
+        }
+        return false
+    }
+
+    private fun hasGlobalChatTag(eventJson: JSONObject): Boolean {
+        val tags = eventJson.optJSONArray("tags") ?: return false
+        for (i in 0 until tags.length()) {
+            val tag = tags.optJSONArray(i) ?: continue
+            if (tag.optString(0) == "t" && tag.optString(1) == globalChatTag()) return true
+        }
+        return false
+    }
+
+    private fun publishViaNostr(msg: PeerMessage): String? {
+        return try {
             val secret = when {
                 !msg.targetId.isNullOrBlank() -> EncryptionHelper.secretForPeers(msg.senderId, msg.targetId)
                 !msg.groupId.isNullOrBlank() && msg.groupId != PeerMessage.GLOBAL_GROUP_ID -> EncryptionHelper.secretForGroup(msg.groupId)
                 else -> EncryptionHelper.DEFAULT_SECRET
             }
-            val event = nostrSigner.signAppMessage(msg.toWireJson(secret), msg.timestamp / 1000L)
+            val tag = if (isGlobalChatMessage(msg)) globalChatTag() else NostrSignerManager.APP_TAG
+            val event = nostrSigner.signAppMessage(msg.toWireJson(secret), msg.timestamp / 1000L, tag)
+            val eventId = event.optString("id", "").takeIf { it.isNotBlank() }
             nostrClient.publish(event)
+            eventId
         } catch (e: Exception) {
             Log.w("PeerViewModel", "publishViaNostr failed: ${e.message}")
+            null
         }
+    }
+
+    private fun publishViaNostrTracked(msg: PeerMessage): PeerMessage {
+        val eventId = publishViaNostr(msg)
+        return if (eventId != null) msg.copy(nostrEventId = eventId) else msg
     }
 
     private fun publishNostrProfileMetadata(online: Boolean = true) {
@@ -328,13 +421,16 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     val kind = eventJson.optInt("kind", 1)
                     val pubkey = eventJson.optString("pubkey", "")
                     val content = eventJson.optString("content", "")
-                    
+                    if (!hasAcceptedAppTag(eventJson)) return
+
                     when (kind) {
                         0 -> processIncomingNostrProfile(pubkey, content)
                         3 -> processIncomingNostrContactList(pubkey, eventJson.optJSONArray("tags"))
                         40 -> processIncomingNostrGroup(pubkey, content)
                         1 -> {
                             val msg = PeerMessage.parseJson(content) ?: return
+                            // Tolak pesan chat global lama (tag lama) agar tidak masuk ke ruang global baru.
+                            if (isGlobalChatMessage(msg) && !hasGlobalChatTag(eventJson)) return
                             processIncomingMessage(msg)
                         }
                     }
@@ -358,8 +454,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             }
         })
         nostrClient.connect()
-        nostrClient.subscribe("randooom-app", """{"kinds":[0,1,3,40],"#t":["randooom"],"limit":200}""")
-        nostrClient.subscribe("randooom-${user.id}", """{"kinds":[0,1,3,40],"#p":["${user.id}"],"limit":200}""")
+        val appTag = NostrSignerManager.APP_TAG
+        val globalTag = globalChatTag()
+        nostrClient.subscribe("$appTag-app", """{"kinds":[0,1,3,40],"#t":["$appTag","$globalTag"],"limit":200}""")
+        nostrClient.subscribe("$appTag-${user.id}", """{"kinds":[0,1,3,40],"#p":["${user.id}"],"limit":200}""")
     }
 
     private fun initPeerEngineIfReady() {
@@ -826,6 +924,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     fun logoutUser() {
         broadcastProfilePresence(false)
         runCatching { nostrSigner.clearKeys() }
+        prefs.edit().remove("account_created_at").apply()
         stopDirectoryListeners()
         _isP2pReady.value = false
         _connectedPeerIds.value = emptySet()
@@ -934,7 +1033,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
         _groupMessages.update { current -> if (current.any { it.id == msg.id }) current else current + msg }
         saveChatHistory()
-        publishViaNostr(msg)
+        val eventId = publishViaNostr(msg)
+        if (!eventId.isNullOrBlank()) {
+            _groupMessages.update { current -> current.map { if (it.id == msg.id) it.copy(nostrEventId = eventId) else it } }
+            saveChatHistory()
+        }
     }
 
     fun createGroup(name: String, memberIds: List<String>, onResult: (Boolean, String?) -> Unit) {
@@ -1067,12 +1170,13 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
         saveChatHistory()
 
-        // Kirim via Nostr (relay pubsub)
-        if (_isP2pReady.value) {
-            publishViaNostr(msg)
-        } else {
-            // coba publish tetap; client akan queue bila relay belum siap
-            publishViaNostr(msg)
+        val eventId = publishViaNostr(msg)
+        if (!eventId.isNullOrBlank()) {
+            _privateMessages.update { currentMap ->
+                val list = currentMap[cleanTarget] ?: return@update currentMap
+                currentMap + (cleanTarget to list.map { if (it.id == msg.id) it.copy(nostrEventId = eventId) else it })
+            }
+            saveChatHistory()
         }
     }
 
@@ -1445,23 +1549,182 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun deleteHistoryEventsFromRelays(eventIds: List<String>) {
         if (eventIds.isEmpty()) return
-        try {
-            val event = nostrSigner.signDeletionEvent(eventIds)
-            nostrClient.publish(event)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { requestDeleteEvents(eventIds = eventIds, reason = "Pengguna menghapus riwayat chat") }
+        }
+    }
+
+    suspend fun requestDeleteEvents(
+        eventIds: List<String> = emptyList(),
+        addressableCoords: List<String> = emptyList(),
+        kinds: List<Int> = emptyList(),
+        reason: String = ""
+    ): com.sixcy.randooom.nostr.NostrDeletionResult {
+        if (!_isDeletingEvents.compareAndSet(false, true)) {
+            return com.sixcy.randooom.nostr.NostrDeletionResult(
+                sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                relayResults = emptyList(),
+                message = "Permintaan penghapusan sedang diproses. Tunggu sebentar."
+            )
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                val normalizedIds = eventIds.mapNotNull { com.sixcy.randooom.nostr.NostrEventDeletion.normalizeEventId(it) }
+                    .distinct()
+                val normalizedCoords = addressableCoords.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                val safeKinds = kinds.filter { it != 5 }.distinct()
+
+                // Jangan mengirim permintaan hapus untuk sesama event penghapusan (kind 5).
+                // Untuk ID event biasa yang tidak menyimpan kind, pemanggil memastikan ID berasal dari event milik sendiri.
+                if (normalizedIds.isEmpty() && normalizedCoords.isEmpty() && safeKinds.isEmpty()) {
+                    return@withContext com.sixcy.randooom.nostr.NostrDeletionResult(
+                        sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                        relayResults = emptyList(),
+                        message = "Tidak ada data yang bisa diminta untuk dihapus."
+                    )
+                }
+
+                com.sixcy.randooom.nostr.NostrEventDeletion.requestDeletion(
+                    client = nostrClient,
+                    signer = nostrSigner,
+                    eventIds = normalizedIds,
+                    addressableCoords = normalizedCoords,
+                    kinds = safeKinds,
+                    reason = reason,
+                    timeoutMs = 8000L
+                )
+            }
+        } catch (_: OutOfMemoryError) {
+            com.sixcy.randooom.nostr.NostrDeletionResult(
+                sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                relayResults = emptyList(),
+                message = "Memori perangkat penuh. Coba lagi setelah menutup aplikasi lain."
+            )
         } catch (e: Exception) {
-            Log.w("PeerViewModel", "deleteHistoryEventsFromRelays failed: ${e.message}")
+            Log.w("PeerViewModel", "requestDeleteEvents failed: ${e.message}")
+            com.sixcy.randooom.nostr.NostrDeletionResult(
+                sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                relayResults = emptyList(),
+                message = "Gagal mengirim permintaan penghapusan. Coba lagi."
+            )
+        } finally {
+            _isDeletingEvents.value = false
+        }
+    }
+
+    suspend fun countMyRelayEvents(targetKinds: Set<Int>? = null): Int {
+        return withContext(Dispatchers.IO) {
+            val myPubkey = runCatching { nostrSigner.pubKeyHex().trim().lowercase() }.getOrDefault("")
+            if (!Regex("^[0-9a-f]{64}$").matches(myPubkey)) return@withContext 0
+            val kindsFilter = targetKinds?.filter { it != 5 }?.distinct()?.sorted()
+            val filter = org.json.JSONObject().apply {
+                put("authors", org.json.JSONArray().put(myPubkey))
+                if (!kindsFilter.isNullOrEmpty()) {
+                    put("kinds", org.json.JSONArray().apply { kindsFilter.forEach { put(it) } })
+                }
+                put("limit", 500)
+            }
+            val events = runCatching { nostrClient.queryEvents(filter.toString(), 8000L) }.getOrDefault(emptyList())
+            events.count { ev ->
+                val author = ev.optString("pubkey", "").trim().lowercase()
+                val kind = ev.optInt("kind", -1)
+                author == myPubkey && kind != 5 && com.sixcy.randooom.nostr.NostrEventDeletion.normalizeEventId(ev.optString("id", "")) != null
+            }
+        }
+    }
+
+    suspend fun requestDeleteMyRelayEvents(
+        targetKinds: Set<Int>? = null,
+        onPreviewCount: suspend (Int) -> Boolean = { true }
+    ): com.sixcy.randooom.nostr.NostrDeletionResult {
+        if (!_isDeletingEvents.compareAndSet(false, true)) {
+            return com.sixcy.randooom.nostr.NostrDeletionResult(
+                sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                relayResults = emptyList(),
+                message = "Permintaan penghapusan sedang diproses. Tunggu sebentar."
+            )
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                val myPubkey = runCatching { nostrSigner.pubKeyHex().trim().lowercase() }.getOrDefault("")
+                if (!Regex("^[0-9a-f]{64}$").matches(myPubkey)) {
+                    return@withContext com.sixcy.randooom.nostr.NostrDeletionResult(
+                        sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                        relayResults = emptyList(),
+                        message = "Kunci akun tidak valid. Coba masuk ulang."
+                    )
+                }
+
+                val kindsFilter = targetKinds?.filter { it != 5 }?.distinct()?.sorted()
+                val filter = org.json.JSONObject().apply {
+                    put("authors", org.json.JSONArray().put(myPubkey))
+                    if (!kindsFilter.isNullOrEmpty()) {
+                        put("kinds", org.json.JSONArray().apply { kindsFilter.forEach { put(it) } })
+                    }
+                    put("limit", 500)
+                }
+                val events = runCatching { nostrClient.queryEvents(filter.toString(), 8000L) }.getOrDefault(emptyList())
+                val ownEvents = events.filter { ev ->
+                    val author = ev.optString("pubkey", "").trim().lowercase()
+                    val kind = ev.optInt("kind", -1)
+                    author == myPubkey && kind != 5
+                }
+                val ids = ownEvents.mapNotNull { ev -> com.sixcy.randooom.nostr.NostrEventDeletion.normalizeEventId(ev.optString("id", "")) }.distinct()
+
+                if (ids.isEmpty()) {
+                    return@withContext com.sixcy.randooom.nostr.NostrDeletionResult(
+                        sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                        relayResults = emptyList(),
+                        message = "Tidak ada data milik Anda yang ditemukan di server."
+                    )
+                }
+
+                val confirmed = runCatching { onPreviewCount(ids.size) }.getOrDefault(false)
+                if (!confirmed) {
+                    return@withContext com.sixcy.randooom.nostr.NostrDeletionResult(
+                        sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                        relayResults = emptyList(),
+                        message = "Permintaan penghapusan dibatalkan."
+                    )
+                }
+
+                com.sixcy.randooom.nostr.NostrEventDeletion.requestDeletion(
+                    client = nostrClient,
+                    signer = nostrSigner,
+                    eventIds = ids,
+                    addressableCoords = emptyList(),
+                    kinds = kindsFilter ?: emptyList(),
+                    reason = "Pengguna meminta penghapusan data miliknya",
+                    timeoutMs = 8000L
+                )
+            }
+        } catch (_: OutOfMemoryError) {
+            com.sixcy.randooom.nostr.NostrDeletionResult(
+                sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                relayResults = emptyList(),
+                message = "Memori perangkat penuh. Coba lagi setelah menutup aplikasi lain."
+            )
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "requestDeleteMyRelayEvents failed: ${e.message}")
+            com.sixcy.randooom.nostr.NostrDeletionResult(
+                sentEvents = 0, successRelays = 0, failedRelays = 0, timeoutRelays = 0,
+                relayResults = emptyList(),
+                message = "Gagal memeriksa atau menghapus data di server. Coba lagi."
+            )
+        } finally {
+            _isDeletingEvents.value = false
         }
     }
 
     fun clearGlobalChat() {
-        val ids = _groupMessages.value.map { it.id }
+        val ids = _groupMessages.value.mapNotNull { it.nostrEventId ?: it.id.takeIf { id -> id.isNotBlank() } }
         deleteHistoryEventsFromRelays(ids)
         _groupMessages.value = emptyList()
         saveChatHistory()
     }
 
     fun clearGroupChat(groupId: String) {
-        val ids = (_groupChatMessages.value[groupId] ?: emptyList()).map { it.id }
+        val ids = (_groupChatMessages.value[groupId] ?: emptyList()).mapNotNull { it.nostrEventId ?: it.id.takeIf { id -> id.isNotBlank() } }
         deleteHistoryEventsFromRelays(ids)
         _groupChatMessages.update { current ->
             val updated = current.toMutableMap()
@@ -1473,7 +1736,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearPrivateChat(friendId: String) {
         val clean = friendId.trim().lowercase()
-        val ids = (_privateMessages.value[clean] ?: emptyList()).map { it.id }
+        val ids = (_privateMessages.value[clean] ?: emptyList()).mapNotNull { it.nostrEventId ?: it.id.takeIf { id -> id.isNotBlank() } }
         deleteHistoryEventsFromRelays(ids)
         _privateMessages.update { current ->
             val updated = current.toMutableMap()
@@ -1570,6 +1833,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
 
     private fun processIncomingMessage(msg: PeerMessage) {
+        val cutoff = prefs.getLong("chat_relay_cutoff_ms", 0L)
+        if (cutoff > 0L && msg.timestamp < cutoff && msg.type in listOf("group", "private", "image", "video", "ping", "file", "audio")) {
+            return
+        }
         val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
         val senderId = msg.senderId.trim().lowercase()
         val isFromSelf = senderId.isNotEmpty() && senderId == myId

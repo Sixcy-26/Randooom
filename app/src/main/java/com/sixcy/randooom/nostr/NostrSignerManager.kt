@@ -99,9 +99,10 @@ class NostrSignerManager(context: Context) {
 
     fun signAppMessage(
         contentJson: String,
-        createdAtSec: Long = System.currentTimeMillis() / 1000L
+        createdAtSec: Long = System.currentTimeMillis() / 1000L,
+        appTag: String = APP_TAG
     ): JSONObject {
-        val tags = arrayOf(arrayOf("t", "randooom"))
+        val tags = arrayOf(arrayOf("t", appTag))
         val event = signer.signerSync.sign<Event>(createdAtSec, 1, tags, contentJson)
         return JSONObject(event.toJson())
     }
@@ -119,9 +120,9 @@ class NostrSignerManager(context: Context) {
             put("display_name", displayName)
             put("about", about)
             put("picture", picture ?: "")
-            put("nip05", "$name@randooom")
+            put("nip05", "$name@$APP_TAG")
         }
-        val tags = arrayOf(arrayOf("t", "randooom"))
+        val tags = arrayOf(arrayOf("t", APP_TAG))
         val event = signer.signerSync.sign<Event>(createdAtSec, 0, tags, contentObj.toString())
         return JSONObject(event.toJson())
     }
@@ -131,7 +132,7 @@ class NostrSignerManager(context: Context) {
         friendPubkeys: Set<String>,
         createdAtSec: Long = System.currentTimeMillis() / 1000L
     ): JSONObject {
-        val tagsList = friendPubkeys.map { arrayOf("p", it) } + listOf(arrayOf("t", "randooom"))
+        val tagsList = friendPubkeys.map { arrayOf("p", it) } + listOf(arrayOf("t", APP_TAG))
         val tags = tagsList.toTypedArray()
         val event = signer.signerSync.sign<Event>(createdAtSec, 3, tags, "")
         return JSONObject(event.toJson())
@@ -145,7 +146,7 @@ class NostrSignerManager(context: Context) {
         createdAtSec: Long = System.currentTimeMillis() / 1000L
     ): JSONObject {
         val pTags = memberPubkeys.map { arrayOf("p", it) }
-        val tagsList = pTags + listOf(arrayOf("t", "randooom"), arrayOf("e", groupId))
+        val tagsList = pTags + listOf(arrayOf("t", APP_TAG), arrayOf("e", groupId))
         val tags = tagsList.toTypedArray()
         val event = signer.signerSync.sign<Event>(createdAtSec, 40, tags, groupJson)
         return JSONObject(event.toJson())
@@ -157,8 +158,26 @@ class NostrSignerManager(context: Context) {
         reason: String = "User requested deletion",
         createdAtSec: Long = System.currentTimeMillis() / 1000L
     ): JSONObject {
+        return signDeletionEventFull(
+            eventIds = eventIds,
+            addressableCoords = emptyList(),
+            kinds = emptyList(),
+            reason = reason,
+            createdAtSec = createdAtSec
+        )
+    }
+
+    fun signDeletionEventFull(
+        eventIds: List<String>,
+        addressableCoords: List<String> = emptyList(),
+        kinds: List<Int> = emptyList(),
+        reason: String = "",
+        createdAtSec: Long = System.currentTimeMillis() / 1000L
+    ): JSONObject {
         val eTags = eventIds.map { arrayOf("e", it) }
-        val tagsList = eTags + listOf(arrayOf("t", "randooom"))
+        val aTags = addressableCoords.map { arrayOf("a", it) }
+        val kTags = kinds.map { arrayOf("k", it.toString()) }
+        val tagsList = eTags + aTags + kTags + listOf(arrayOf("t", APP_TAG))
         val tags = tagsList.toTypedArray()
         val event = signer.signerSync.sign<Event>(createdAtSec, 5, tags, reason)
         return JSONObject(event.toJson())
@@ -233,6 +252,7 @@ class NostrSignerManager(context: Context) {
     }
 
     companion object {
+        const val APP_TAG = "randooom-v3"
         private const val PREFS_NAME = "randooom_nostr_keys"
         private const val KEY_PRIV_LEGACY = "priv_hex"
         private const val KEY_PRIV_ENC = "priv_hex_enc_v1"

@@ -85,6 +85,8 @@ fun SettingsScreen(
     onExportBackup: () -> String,
     onRestoreBackup: (String) -> Boolean,
     onClearAllChats: () -> Unit = {},
+    isDeletingEvents: Boolean = false,
+    onRequestDeleteMyRelayEvents: (((String) -> Unit) -> Unit)? = null,
     onCreateEncryptedBackup: suspend (String) -> String = { "" },
     onGetBackupFileName: () -> String = { "cadangan-akun-randooom.json" },
     isCreatingBackup: Boolean = false,
@@ -116,7 +118,7 @@ fun SettingsScreen(
                 SettingsPage.MAIN -> SettingsMainMenu(currentUser = currentUser, onOpen = { page = it })
                 SettingsPage.ACCOUNT -> AccountSettings(currentUser, blockedUsers, onUpdateFullName, onUpdateStatus, onUpdateProfilePhoto, onUnblockUser, onCreateEncryptedBackup, onGetBackupFileName, isCreatingBackup, onClearAllDataAndReset)
                 SettingsPage.APPEARANCE -> AppearanceSettings(currentThemeMode, onThemeChange)
-                SettingsPage.CHATS -> ChatsSettings(onExportBackup, onRestoreBackup, onClearAllChats)
+                SettingsPage.CHATS -> ChatsSettings(onExportBackup, onRestoreBackup, onClearAllChats, isDeletingEvents, onRequestDeleteMyRelayEvents)
                 SettingsPage.NOTIFICATIONS -> NotificationSettings(friends = friends, chatGroups = chatGroups)
                 SettingsPage.PRIVACY -> PrivacySettings(onRequestAppPermissions, onOpenBlocked = { page = SettingsPage.BLOCKED_USERS })
                 SettingsPage.APP -> AppSettings(onCheckUpdate, onRequestAppPermissions)
@@ -513,13 +515,20 @@ private fun ThemePreview(mode: AppThemeMode) {
 }
 
 @Composable
-private fun ChatsSettings(onExportBackup: () -> String, onRestoreBackup: (String) -> Boolean, onClearAllChats: () -> Unit) {
+private fun ChatsSettings(
+    onExportBackup: () -> String,
+    onRestoreBackup: (String) -> Boolean,
+    onClearAllChats: () -> Unit,
+    isDeletingEvents: Boolean = false,
+    onRequestDeleteMyRelayEvents: (((String) -> Unit) -> Unit)? = null
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var backupMessage by remember { mutableStateOf("") }
     var isExporting by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showDeleteServerDialog by remember { mutableStateOf(false) }
     var pendingBackupJson by remember { mutableStateOf<String?>(null) }
 
     val saveBackupLauncher = rememberLauncherForActivityResult(
@@ -585,19 +594,56 @@ private fun ChatsSettings(onExportBackup: () -> String, onRestoreBackup: (String
         SettingsActionRow(Icons.Default.Restore, "Pulihkan backup", if (isRestoring) "Memulihkan..." else "Pilih file backup JSON") { restoreLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream", "*/*")) }
         SettingsDivider()
         SettingsActionRow(Icons.Default.DeleteSweep, "Bersihkan semua chat", "Hapus riwayat privat, grup, dan global", tint = AuroraColors.Red) { showClearDialog = true }
+        if (onRequestDeleteMyRelayEvents != null) {
+            SettingsDivider()
+            SettingsActionRow(
+                Icons.Default.DeleteForever,
+                "Minta hapus data saya di server",
+                if (isDeletingEvents) "Sedang mengirim permintaan..." else "Kirim permintaan penghapusan untuk data milik Anda",
+                tint = AuroraColors.Red
+            ) { if (!isDeletingEvents) showDeleteServerDialog = true }
+        }
         if (backupMessage.isNotBlank()) InfoText(backupMessage)
         if (isExporting) InfoText("Mengekspor backup...")
+        if (isDeletingEvents) InfoText("Sedang mengirim permintaan penghapusan ke server...")
     }
 
     if (showClearDialog) {
         AlertDialog(
-            onDismissRequest = { showClearDialog = false },
+            onDismissRequest = { if (!isDeletingEvents) showClearDialog = false },
             title = { Text("Bersihkan semua chat", fontWeight = FontWeight.Bold) },
-            text = { Text("Hapus seluruh riwayat pesan privat, grup, dan global?") },
+            text = { Text("Riwayat pesan privat, grup, dan global di perangkat ini akan dihapus. Aplikasi juga akan mengirim permintaan penghapusan ke server untuk pesan yang bisa dihapus. Salinan yang sudah diterima perangkat lain atau disimpan server arsip tertentu mungkin tidak langsung atau tidak sepenuhnya hilang.") },
             confirmButton = {
-                Button(onClick = { onClearAllChats(); showClearDialog = false; backupMessage = "✓ Seluruh riwayat chat dibersihkan." }, colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Red)) { Text("Hapus") }
+                Button(
+                    onClick = {
+                        onClearAllChats()
+                        showClearDialog = false
+                        backupMessage = "Permintaan penghapusan dikirim. Riwayat chat di perangkat ini dibersihkan."
+                    },
+                    enabled = !isDeletingEvents,
+                    colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Red)
+                ) { Text(if (isDeletingEvents) "Memproses..." else "Hapus") }
             },
-            dismissButton = { TextButton(onClick = { showClearDialog = false }) { Text("Batal") } }
+            dismissButton = { TextButton(onClick = { showClearDialog = false }, enabled = !isDeletingEvents) { Text("Batal") } }
+        )
+    }
+
+    if (showDeleteServerDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingEvents) showDeleteServerDialog = false },
+            title = { Text("Minta hapus data saya di server", fontWeight = FontWeight.Bold) },
+            text = { Text("Aplikasi akan mencari data milik akun Anda di server lalu mengirim permintaan penghapusan. Ini adalah permintaan, jadi salinan yang sudah diterima perangkat lain atau disimpan server arsip tertentu mungkin tidak langsung atau tidak sepenuhnya hilang. Lanjutkan?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteServerDialog = false
+                        onRequestDeleteMyRelayEvents?.invoke { msg -> backupMessage = msg }
+                    },
+                    enabled = !isDeletingEvents,
+                    colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Red)
+                ) { Text(if (isDeletingEvents) "Memproses..." else "Kirim permintaan") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteServerDialog = false }, enabled = !isDeletingEvents) { Text("Batal") } }
         )
     }
 }
@@ -695,6 +741,7 @@ private fun NotificationSettings(
         CategoryRow("video_calls", "Video call", "Nada dering video call masuk")
     }
 }
+
 @android.annotation.SuppressLint("BatteryLife")
 @Composable
 private fun PrivacySettings(onRequestAppPermissions: () -> Unit = {}, onOpenBlocked: () -> Unit = {}) {

@@ -582,7 +582,7 @@ fun GroupChatScreen(
                                     horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
                                 ) {
                                     Text(
-                                        text = if (msg.senderUsername.isNotBlank()) "@${msg.senderUsername}" else msg.senderName,
+                                        text = msg.senderName.ifBlank { "Pengguna" },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isMe) AuroraColors.Violet2 else AuroraColors.Cyan,
@@ -616,7 +616,7 @@ fun GroupChatScreen(
                                     horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
                                 ) {
                                     Text(
-                                        text = if (msg.senderUsername.isNotBlank()) "@${msg.senderUsername}" else msg.senderName,
+                                        text = msg.senderName.ifBlank { "Pengguna" },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isMe) AuroraColors.Violet2 else AuroraColors.Cyan,
