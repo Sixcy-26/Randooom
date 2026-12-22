@@ -21,7 +21,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
@@ -346,7 +345,12 @@ fun AuroraPrimaryButton(
     enabled: Boolean = true
 ) {
     AuroraGradientButton(onClick = onClick, modifier = modifier, enabled = enabled) {
-        Text(text = text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Text(
+            text = text,
+            color = if (enabled) Color.White else AuroraColors.Muted,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp
+        )
     }
 }
 
@@ -491,14 +495,12 @@ fun RandooomAppTheme(
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
-            val statusBarColor = palette.headerBg
-            val navBarColor = palette.footerBg
-            window.statusBarColor = statusBarColor.toArgb()
-            window.navigationBarColor = navBarColor.toArgb()
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
             val controller = WindowCompat.getInsetsController(window, view)
-            val lightIcons = statusBarColor.luminance() > 0.5f
+            val lightIcons = palette.bg0.luminance() > 0.5f
             controller.isAppearanceLightStatusBars = lightIcons
-            controller.isAppearanceLightNavigationBars = navBarColor.luminance() > 0.5f
+            controller.isAppearanceLightNavigationBars = lightIcons
         }
     }
 
@@ -564,9 +566,11 @@ fun FullScreenImageViewer(
     var offsetY by remember { mutableFloatStateOf(0f) }
 
     val bitmap = remember(imageBase64) {
-        val base64 = imageBase64.substringAfter(",", "")
-        val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        runCatching {
+            val base64 = imageBase64.substringAfter(",", "")
+            val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
     }
 
     Box(
@@ -607,6 +611,7 @@ fun FullScreenImageViewer(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopStart)
+                .statusBarsPadding()
                 .padding(16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically

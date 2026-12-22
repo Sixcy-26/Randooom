@@ -2,6 +2,7 @@
 <paths>
     <cache-path name="camera_cache" path="camera/" />
     <cache-path name="updates_cache" path="updates/" />
+    <cache-path name="backup_share" path="backup_share/" />
     <external-cache-path name="camera_ext_cache" path="camera/" />
     <external-cache-path name="updates_ext_cache" path="updates/" />
 </paths>

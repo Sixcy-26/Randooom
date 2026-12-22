@@ -1,26 +1,16 @@
-package com.sixcy.randooom.peer
+﻿package com.sixcy.randooom.peer
 
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.util.Log
-import android.util.Patterns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseAuthException
-import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.ListenerRegistration
+import kotlinx.coroutines.withContext
 import com.sixcy.randooom.nostr.NostrNativeClient
-import com.google.firebase.firestore.SetOptions
-import com.google.firebase.firestore.Source
+import com.sixcy.randooom.nostr.NostrSignerManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,11 +20,13 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /**
- * Hybrid Online + P2P ViewModel:
- * - Server handles online accounts, unique usernames, friends list, and presence discovery.
- * - Nostr relays handle chat/signaling; native WebRTC handles calls.
+ * Nostr-based identity + directory + chat.
+ * - Identity is a local Nostr keypair (pubkey hex).
+ * - Profile/presence/friends/groups are exchanged via signed Nostr app messages.
+ * - Chat/signaling uses Nostr relays; calls use native WebRTC.
  */
 data class CallUiState(
     val peerId: String = "",
@@ -56,7 +48,7 @@ data class GroupCallUiState(
 class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val nostrClient = NostrNativeClient()
-    private val nostrSigner by lazy { runCatching { com.sixcy.randooom.nostr.NostrSignerManager(getApplication()) }.getOrNull() }
+    private val nostrSigner by lazy { NostrSignerManager(getApplication()) }
     val webRtcManager by lazy {
         com.sixcy.randooom.webrtc.NativeWebRtcCallManager(
             getApplication(),
@@ -99,28 +91,28 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private var nostrStarted = false
     private val prefs: SharedPreferences =
         application.getSharedPreferences("randooom_prefs", Context.MODE_PRIVATE)
-    private val db: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
-    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
-
-    private var usersListener: ListenerRegistration? = null
-    private var currentUserListener: ListenerRegistration? = null
-    private var groupsListener: ListenerRegistration? = null
-
 
     private var cachedRemoteUsers: List<PeerUser> = emptyList()
     private var cachedFriendIds: Set<String> = emptySet()
     private var isFirstFriendRequestSync = true
 
+    private val _isCreatingBackup = MutableStateFlow(false)
+    val isCreatingBackup: StateFlow<Boolean> = _isCreatingBackup
+
+    private val _isRestoringBackup = MutableStateFlow(false)
+    val isRestoringBackup: StateFlow<Boolean> = _isRestoringBackup
+
     private val _currentUser = MutableStateFlow<PeerUser?>(null)
     val currentUser: StateFlow<PeerUser?> = _currentUser.asStateFlow()
-
-
 
     private val _isP2pReady = MutableStateFlow(false)
     val isP2pReady: StateFlow<Boolean> = _isP2pReady.asStateFlow()
 
     private val _nostrRelayCount = MutableStateFlow(0)
     val nostrRelayCount: StateFlow<Int> = _nostrRelayCount.asStateFlow()
+
+    private val _isLegacyFirebaseAccount = MutableStateFlow(false)
+    val isLegacyFirebaseAccount: StateFlow<Boolean> = _isLegacyFirebaseAccount.asStateFlow()
 
     private val _isOnlineConnected = MutableStateFlow(false)
     val isOnlineConnected: StateFlow<Boolean> = _isOnlineConnected.asStateFlow()
@@ -145,6 +137,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _groupMessages = MutableStateFlow<List<PeerMessage>>(emptyList())
     val groupMessages: StateFlow<List<PeerMessage>> = _groupMessages.asStateFlow()
+
+    val filteredGroupMessages: StateFlow<List<PeerMessage>> = combine(_groupMessages, _currentUser) { msgs, user ->
+        if (user == null) return@combine emptyList()
+        val createdAt = prefs.getLong("account_created_at", 0L)
+        if (createdAt <= 0L) msgs else msgs.filter { it.timestamp >= createdAt }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _chatGroups = MutableStateFlow<List<ChatGroup>>(emptyList())
     val chatGroups: StateFlow<List<ChatGroup>> = _chatGroups.asStateFlow()
@@ -176,6 +174,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
+        prefs.edit().remove("last_backup_payload").apply() // cleanup legacy sensitive payload
         loadRegisteredAccounts()
         loadChatHistory()
         loadChatGroups()
@@ -183,34 +182,139 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         loadSession()
     }
 
-    fun clearOnlineError() {
-        _onlineError.value = null
-    }
-
-    fun clearCallError() {
-        _callError.value = null
-    }
-
+    fun clearOnlineError() { _onlineError.value = null }
+    fun clearCallError() { _callError.value = null }
 
     private fun publishViaNostr(msg: PeerMessage) {
         try {
-            val signer = nostrSigner
-            val event = if (signer != null) {
-                signer.signAppMessage(msg.toJson(), msg.timestamp / 1000L)
-            } else {
-                JSONObject().apply {
-                    put("id", msg.id)
-                    put("pubkey", _currentUser.value?.id ?: msg.senderId)
-                    put("created_at", msg.timestamp / 1000L)
-                    put("kind", 1)
-                    put("tags", JSONArray().put(JSONArray().put("t").put("randooom")))
-                    put("content", msg.toJson())
-                    put("sig", "")
-                }
+            val secret = when {
+                !msg.targetId.isNullOrBlank() -> EncryptionHelper.secretForPeers(msg.senderId, msg.targetId)
+                !msg.groupId.isNullOrBlank() && msg.groupId != PeerMessage.GLOBAL_GROUP_ID -> EncryptionHelper.secretForGroup(msg.groupId)
+                else -> EncryptionHelper.DEFAULT_SECRET
             }
+            val event = nostrSigner.signAppMessage(msg.toWireJson(secret), msg.timestamp / 1000L)
             nostrClient.publish(event)
         } catch (e: Exception) {
             Log.w("PeerViewModel", "publishViaNostr failed: ${e.message}")
+        }
+    }
+
+    private fun publishNostrProfileMetadata(online: Boolean = true) {
+        val user = _currentUser.value ?: return
+        try {
+            val metaEvent = nostrSigner.signMetadataEvent(
+                name = user.username,
+                displayName = user.fullName,
+                about = if (online) user.statusMessage else "Offline",
+                picture = user.photoBase64
+            )
+            nostrClient.publish(metaEvent)
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "publishNostrProfileMetadata failed: ${e.message}")
+        }
+    }
+
+    private fun publishNostrContactList() {
+        val user = _currentUser.value ?: return
+        try {
+            val contactEvent = nostrSigner.signContactListEvent(cachedFriendIds)
+            nostrClient.publish(contactEvent)
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "publishNostrContactList failed: ${e.message}")
+        }
+    }
+
+    private fun publishNostrGroupMetadata(group: ChatGroup) {
+        try {
+            val groupEvent = nostrSigner.signGroupEvent(
+                groupId = group.id,
+                groupJson = group.toJson(),
+                memberPubkeys = group.memberIds
+            )
+            nostrClient.publish(groupEvent)
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "publishNostrGroupMetadata failed: ${e.message}")
+        }
+    }
+
+    private fun processIncomingNostrProfile(pubkey: String, content: String) {
+        val cleanPubkey = pubkey.trim().lowercase()
+        if (cleanPubkey.isEmpty()) return
+        val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+        val isFromSelf = cleanPubkey == myId
+        val obj = runCatching { JSONObject(content) }.getOrNull() ?: return
+        
+        val username = obj.optString("name", cleanPubkey.take(8)).trim().lowercase()
+        val fullName = obj.optString("display_name", obj.optString("name", cleanPubkey.take(8)))
+        val statusMessage = obj.optString("about", "Online (Nostr)")
+        val photoBase64 = obj.optString("picture", "").ifBlank { null }
+        
+        if (isFromSelf) {
+            _currentUser.update { current ->
+                current?.copy(
+                    username = username.ifBlank { current?.username ?: "" },
+                    fullName = fullName.ifBlank { current?.fullName ?: "" },
+                    statusMessage = statusMessage,
+                    photoBase64 = photoBase64 ?: current?.photoBase64
+                )
+            }
+            return
+        }
+        
+        val user = PeerUser(
+            id = cleanPubkey,
+            username = username,
+            fullName = fullName,
+            statusMessage = statusMessage,
+            isOnline = true,
+            isFriend = cachedFriendIds.contains(cleanPubkey),
+            photoBase64 = photoBase64
+        )
+        
+        cachedRemoteUsers = cachedRemoteUsers.filterNot { it.id.equals(cleanPubkey, true) } + user
+        _connectedPeerIds.update { it + cleanPubkey }
+        mergePeersAndFriends()
+    }
+
+    private fun processIncomingNostrContactList(pubkey: String, tagsArr: JSONArray?) {
+        val cleanPubkey = pubkey.trim().lowercase()
+        if (cleanPubkey.isEmpty()) return
+        val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+        if (cleanPubkey != myId || tagsArr == null) return
+        
+        val friendPubkeys = mutableSetOf<String>()
+        for (i in 0 until tagsArr.length()) {
+            val tag = tagsArr.optJSONArray(i) ?: continue
+            if (tag.optString(0) == "p") {
+                val pHex = tag.optString(1).trim().lowercase()
+                if (pHex.isNotEmpty() && pHex != myId) {
+                    friendPubkeys.add(pHex)
+                }
+            }
+        }
+        if (friendPubkeys.isNotEmpty()) {
+            cachedFriendIds = cachedFriendIds + friendPubkeys
+            saveFriendsCache(myId, cachedFriendIds)
+            mergePeersAndFriends()
+        }
+    }
+
+    private fun processIncomingNostrGroup(pubkey: String, content: String) {
+        val cleanPubkey = pubkey.trim().lowercase()
+        if (cleanPubkey.isEmpty()) return
+        val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+        val g = ChatGroup.fromJson(content) ?: return
+        if (myId.isNotEmpty()) {
+            if (g.memberIds.contains(myId)) {
+                _chatGroups.update { list ->
+                    val exists = list.any { it.id == g.id }
+                    if (exists) list.map { if (it.id == g.id) g else it } else list + g
+                }
+                saveChatGroups()
+            } else {
+                _chatGroups.update { list -> list.filterNot { it.id == g.id } }
+                saveChatGroups()
+            }
         }
     }
 
@@ -221,9 +325,19 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         nostrClient.addListener(object : NostrNativeClient.Listener {
             override fun onEvent(relay: String, eventJson: JSONObject) {
                 try {
-                    val content = eventJson.optString("content")
-                    val msg = PeerMessage.parseJson(content) ?: return
-                    processIncomingMessage(msg)
+                    val kind = eventJson.optInt("kind", 1)
+                    val pubkey = eventJson.optString("pubkey", "")
+                    val content = eventJson.optString("content", "")
+                    
+                    when (kind) {
+                        0 -> processIncomingNostrProfile(pubkey, content)
+                        3 -> processIncomingNostrContactList(pubkey, eventJson.optJSONArray("tags"))
+                        40 -> processIncomingNostrGroup(pubkey, content)
+                        1 -> {
+                            val msg = PeerMessage.parseJson(content) ?: return
+                            processIncomingMessage(msg)
+                        }
+                    }
                 } catch (e: Exception) {
                     Log.w("PeerViewModel", "Nostr event parse error: ${e.message}")
                 }
@@ -235,12 +349,17 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 val hasRelay = count > 0
                 val wasReady = _isP2pReady.value
                 _isP2pReady.value = hasRelay
-                if (hasRelay && !wasReady) connectToOnlinePeers()
+                _isOnlineConnected.value = hasRelay
+                if (hasRelay && !wasReady) {
+                    connectToOnlinePeers()
+                    broadcastProfilePresence(online = true)
+                    publishNostrContactList()
+                }
             }
         })
         nostrClient.connect()
-        nostrClient.subscribe("randooom-${user.id}", """{"kinds":[1],"#t":["randooom"],"limit":50}""")
-        // status will become online when relay actually connects
+        nostrClient.subscribe("randooom-app", """{"kinds":[0,1,3,40],"#t":["randooom"],"limit":200}""")
+        nostrClient.subscribe("randooom-${user.id}", """{"kinds":[0,1,3,40],"#p":["${user.id}"],"limit":200}""")
     }
 
     private fun initPeerEngineIfReady() {
@@ -253,79 +372,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val myId = _currentUser.value?.id ?: return
         val onlineIds = cachedRemoteUsers
             .filter { it.id != myId && it.isOnline }
-            .map { it.id.trim().lowercase() }
+            .map { it.id }
             .toSet()
         if (onlineIds.isNotEmpty()) {
             _connectedPeerIds.update { it + onlineIds }
             mergePeersAndFriends()
-        }
-    }
-
-    private fun friendlyAuthError(e: Exception?): String {
-        if (e == null) return "Autentikasi gagal."
-        val code = (e as? FirebaseAuthException)?.errorCode
-        val msg = e.message.orEmpty()
-        Log.e("PeerViewModel", "Auth error (code=$code): $msg", e)
-
-        return when (code) {
-            "ERROR_INVALID_EMAIL" -> "Format email tidak valid."
-            "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" -> "Email atau password salah."
-            "ERROR_USER_NOT_FOUND" -> "Akun dengan email ini belum terdaftar."
-            "ERROR_EMAIL_ALREADY_IN_USE" -> "Email sudah terdaftar. Silakan masuk di tab Masuk."
-            "ERROR_WEAK_PASSWORD" -> "Password terlalu lemah (minimal 6 karakter)."
-            "ERROR_TOO_MANY_REQUESTS" -> "Terlalu banyak percobaan. Coba beberapa saat lagi."
-            "ERROR_OPERATION_NOT_ALLOWED" -> "Login Email/Password belum diaktifkan."
-            "ERROR_USER_DISABLED" -> "Akun ini telah dinonaktifkan."
-            "ERROR_NETWORK_REQUEST_FAILED" -> "Tidak ada koneksi internet. Periksa jaringan Anda."
-            else -> when {
-                msg.contains("network error", ignoreCase = true) ->
-                    "Tidak ada koneksi internet. Periksa jaringan Anda."
-                msg.isNotBlank() -> msg
-                else -> "Autentikasi gagal."
-            }
-        }
-    }
-
-    private fun hasInternetConnection(): Boolean {
-        val cm = getApplication<Application>()
-            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    }
-
-    private fun friendlyFirestoreError(e: Exception?): String {
-        if (e == null) return "Gagal terhubung ke server."
-        val fsCode = (e as? FirebaseFirestoreException)?.code
-        val msg = e.message.orEmpty()
-        Log.e("PeerViewModel", "Server error (code=$fsCode): $msg", e)
-
-        return when {
-            fsCode == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
-                msg.contains("PERMISSION_DENIED", ignoreCase = true) -> {
-                "Akses ke server ditolak. Coba masuk ulang atau periksa koneksi akun."
-            }
-            fsCode == FirebaseFirestoreException.Code.NOT_FOUND ||
-                msg.contains("NOT_FOUND", ignoreCase = true) ->
-                "Layanan belum siap. Silakan coba lagi nanti."
-            fsCode == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
-                msg.contains("UNAUTHENTICATED", ignoreCase = true) ->
-                "Sesi autentikasi berakhir. Silakan masuk lagi."
-            fsCode == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
-                "Koneksi ke server timeout. Silakan coba lagi."
-            fsCode == FirebaseFirestoreException.Code.UNAVAILABLE ||
-                msg.contains("UNAVAILABLE", ignoreCase = true) ||
-                msg.contains("offline", ignoreCase = true) -> {
-                if (!hasInternetConnection()) {
-                    "Tidak ada koneksi internet. Periksa Wi-Fi atau data seluler Anda."
-                } else {
-                    "Server tidak dapat dijangkau. Silakan coba lagi."
-                }
-            }
-            msg.isNotBlank() -> msg
-            else -> "Gagal terhubung ke server."
         }
     }
 
@@ -341,7 +392,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                         id = obj.optString("id"),
                         username = obj.optString("username"),
                         fullName = obj.optString("fullName"),
-                        statusMessage = obj.optString("statusMessage", "Available (Ready for P2P)"),
+                        statusMessage = obj.optString("statusMessage", "Online (Nostr)"),
                         isOnline = obj.optBoolean("isOnline", false),
                         isFriend = obj.optBoolean("isFriend", false),
                         photoBase64 = obj.optString("photoBase64", "").ifBlank { null }
@@ -349,9 +400,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             _registeredAccounts.value = list
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        } catch (_: Exception) { /* ignore */ }
     }
 
     private fun saveRegisteredAccounts(list: List<PeerUser>) {
@@ -370,112 +419,130 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 arr.put(obj)
             }
             prefs.edit().putString("registered_accounts", arr.toString()).apply()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        } catch (_: Exception) { /* ignore */ }
     }
 
     private fun cacheAccount(user: PeerUser) {
         val updated = _registeredAccounts.value
-            .filterNot { it.username.equals(user.username, ignoreCase = true) } + user
+            .filterNot { it.id == user.id && user.id.isNotBlank() } + user
         _registeredAccounts.value = updated
         saveRegisteredAccounts(updated)
     }
 
-    private fun parseFriendIds(raw: Any?): Set<String> {
-        val list = raw as? List<*> ?: return emptySet()
-        return list.mapNotNull { item ->
-            (item as? String)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-        }.toSet()
-    }
-
-    private fun saveFriendsCache(username: String, friends: Set<String>) {
-        val key = "friends_${username.trim().lowercase()}"
-        val arr = JSONArray()
-        friends.forEach { arr.put(it) }
+    private fun saveFriendsCache(userId: String, friends: Set<String>) {
+        val key = "friends_${userId.trim().lowercase()}"
+        val arr = JSONArray(); friends.forEach { arr.put(it) }
         prefs.edit().putString(key, arr.toString()).apply()
     }
 
-    private fun loadFriendsCache(username: String): Set<String> {
-        val key = "friends_${username.trim().lowercase()}"
+    private fun loadFriendsCache(userId: String): Set<String> {
+        val key = "friends_${userId.trim().lowercase()}"
         val jsonStr = prefs.getString(key, null) ?: return emptySet()
         return try {
             val arr = JSONArray(jsonStr)
-            buildSet {
-                for (i in 0 until arr.length()) {
-                    val id = arr.optString(i).trim().lowercase()
-                    if (id.isNotEmpty()) add(id)
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            emptySet()
-        }
+            buildSet { for (i in 0 until arr.length()) arr.optString(i).trim().lowercase().takeIf { it.isNotEmpty() }?.let { add(it) } }
+        } catch (e: Exception) { emptySet() }
+    }
+
+    private fun saveFriendRequests(userId: String, reqs: List<String>) {
+        val key = "friend_reqs_${userId.trim().lowercase()}"
+        val arr = JSONArray(); reqs.forEach { arr.put(it) }
+        prefs.edit().putString(key, arr.toString()).apply()
+    }
+
+    private fun loadFriendRequests(userId: String): List<String> {
+        val key = "friend_reqs_${userId.trim().lowercase()}"
+        val jsonStr = prefs.getString(key, null) ?: return emptyList()
+        return try { val arr = JSONArray(jsonStr); (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } } catch (e: Exception) { emptyList() }
     }
 
     private fun loadSession() {
-        val firebaseUser = auth.currentUser
-        if (firebaseUser == null) {
+        val savedId = prefs.getString("current_user_id", null)?.trim().orEmpty()
+        val isFirebaseFlag = prefs.getBoolean("is_firebase_account", false) || prefs.contains("firebase_uid")
+        val isInvalidNostrHex = savedId.isNotEmpty() && (!Regex("^[0-9a-f]{64}$").matches(savedId.lowercase()))
+
+        if (isFirebaseFlag || isInvalidNostrHex) {
+            _isLegacyFirebaseAccount.value = true
+            return
+        }
+
+        if (savedId.isEmpty()) {
             saveSession(null)
             return
         }
-
-        val currentUsername = prefs.getString("current_username", null)?.trim()?.lowercase()
-        if (!currentUsername.isNullOrEmpty()) {
-            val cachedUser = _registeredAccounts.value.find {
-                it.username.equals(currentUsername, ignoreCase = true)
-            } ?: PeerUser(
-                id = currentUsername,
-                username = currentUsername,
-                fullName = currentUsername,
-                statusMessage = "Online (P2P Ready)",
-                isOnline = true
-            )
-            cachedFriendIds = loadFriendsCache(currentUsername)
-            _currentUser.value = cachedUser
-            mergePeersAndFriends()
-            startDirectoryListeners(currentUsername)
-            setOnlineStatus(true)
-            return
-        }
-
-        // Recover username profile & friends from server when Auth session exists without local prefs
-        db.collection("users")
-            .whereEqualTo("authUid", firebaseUser.uid)
-            .limit(1)
-            .get(Source.SERVER)
-            .addOnSuccessListener { snapshot ->
-                val doc = snapshot.documents.firstOrNull() ?: return@addOnSuccessListener
-                completeLoginFromDocument(doc)
-            }
-            .addOnFailureListener { e ->
-                _onlineError.value = friendlyFirestoreError(e)
-            }
+        val cached = _registeredAccounts.value.find { it.id == savedId }
+        val user = cached ?: PeerUser(id = savedId, username = prefs.getString("current_username", "") ?: "", fullName = prefs.getString("current_fullname", "") ?: savedId.take(8), statusMessage = "Online (Nostr)", isOnline = true)
+        cachedFriendIds = loadFriendsCache(savedId)
+        _friendRequests.value = loadFriendRequests(savedId)
+        _currentUser.value = user.copy(isOnline = true)
+        mergePeersAndFriends()
+        filterGroupsForCurrentUser()
+        startDirectoryListeners(savedId)
+        setOnlineStatus(true)
     }
 
-    private fun saveSession(username: String?) {
-        prefs.edit().putString("current_username", username).apply()
+    fun clearAllApplicationDataAndReset(onDone: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                broadcastProfilePresence(false)
+                runCatching { nostrSigner.clearKeys() }
+                prefs.edit().clear().commit()
+                runCatching { getApplication<android.app.Application>().cacheDir?.deleteRecursively() }
+                runCatching { getApplication<android.app.Application>().filesDir?.deleteRecursively() }
+
+                _isP2pReady.value = false
+                _connectedPeerIds.value = emptySet()
+                _currentUser.value = null
+                _isLegacyFirebaseAccount.value = false
+                _isOnlineConnected.value = false
+                _typingStatus.value = emptyMap()
+                _registeredAccounts.value = emptyList()
+                _peers.value = emptyList()
+                _chatGroups.value = emptyList()
+                _groupMessages.value = emptyList()
+                _groupChatMessages.value = emptyMap()
+                _privateMessages.value = emptyMap()
+                cachedRemoteUsers = emptyList()
+                cachedFriendIds = emptySet()
+            } catch (_: Exception) {
+            } finally {
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    onDone()
+                }
+            }
+        }
+    }
+
+    private fun saveSession(userId: String?) {
+        prefs.edit().putString("current_user_id", userId).apply()
     }
 
     private fun loadChatGroups() {
         val jsonStr = prefs.getString("chat_groups", null) ?: return
         try {
+            val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
             val arr = JSONArray(jsonStr)
             val list = (0 until arr.length()).mapNotNull { ChatGroup.fromJson(arr.getString(it)) }
-            _chatGroups.value = list
-        } catch (e: Exception) {
-            e.printStackTrace()
+            _chatGroups.value = if (myId.isNotEmpty()) list.filter { it.memberIds.contains(myId) } else list
+        } catch (_: Exception) { /* ignore */ }
+    }
+
+    private fun filterGroupsForCurrentUser() {
+        val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+        if (myId.isEmpty()) return
+        val current = _chatGroups.value
+        val filtered = current.filter { it.memberIds.contains(myId) }
+        if (filtered.size != current.size) {
+            _chatGroups.value = filtered
+            saveChatGroups()
         }
     }
 
     private fun saveChatGroups() {
         try {
-            val arr = JSONArray()
-            _chatGroups.value.forEach { arr.put(it.toJson()) }
+            val arr = JSONArray(); _chatGroups.value.forEach { arr.put(it.toJson()) }
             prefs.edit().putString("chat_groups", arr.toString()).apply()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        } catch (_: Exception) { /* ignore */ }
     }
 
     private fun loadGroupChatHistory() {
@@ -488,29 +555,21 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 val groupId = keys.next()
                 val arr = root.getJSONArray(groupId)
                 val list = mutableListOf<PeerMessage>()
-                for (i in 0 until arr.length()) {
-                    PeerMessage.parseJson(arr.getString(i))?.let { list.add(it) }
-                }
+                for (i in 0 until arr.length()) { PeerMessage.parseJson(arr.getString(i))?.let { list.add(it) } }
                 map[groupId] = list
             }
             _groupChatMessages.value = map
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        } catch (_: Exception) { /* ignore */ }
     }
 
     private fun saveGroupChatHistory() {
         try {
             val root = JSONObject()
             _groupChatMessages.value.forEach { (groupId, list) ->
-                val arr = JSONArray()
-                list.takeLast(300).forEach { arr.put(it.toJson()) }
-                root.put(groupId, arr)
+                val arr = JSONArray(); list.takeLast(300).forEach { arr.put(it.toJson()) }; root.put(groupId, arr)
             }
             prefs.edit().putString("group_chat_messages", root.toString()).apply()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        } catch (_: Exception) { /* ignore */ }
     }
 
     private fun loadChatHistory() {
@@ -519,15 +578,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val arr = JSONArray(groupJson)
                 val list = mutableListOf<PeerMessage>()
-                for (i in 0 until arr.length()) {
-                    PeerMessage.parseJson(arr.getString(i))?.let { list.add(it) }
-                }
+                for (i in 0 until arr.length()) { PeerMessage.parseJson(arr.getString(i))?.let { list.add(it) } }
                 _groupMessages.value = list
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+            } catch (_: Exception) { /* ignore */ }
         }
-
         val privateJson = prefs.getString("private_messages", null)
         if (privateJson != null) {
             try {
@@ -538,20 +592,14 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     val friendId = keys.next()
                     val arr = obj.getJSONArray(friendId)
                     val list = mutableListOf<PeerMessage>()
-                    for (i in 0 until arr.length()) {
-                        PeerMessage.parseJson(arr.getString(i))?.let { list.add(it) }
-                    }
+                    for (i in 0 until arr.length()) { PeerMessage.parseJson(arr.getString(i))?.let { list.add(it) } }
                     map[friendId] = list
                 }
                 _privateMessages.value = map
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+            } catch (_: Exception) { /* ignore */ }
         }
-
         val archived = prefs.getStringSet("archived_private_chats", emptySet()) ?: emptySet()
         _archivedPrivateChats.value = archived.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
-
         val blocked = prefs.getStringSet("blocked_user_ids", emptySet()) ?: emptySet()
         _blockedUserIds.value = blocked.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
     }
@@ -559,27 +607,18 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private fun saveChatHistory() {
         try {
             val groupArr = JSONArray()
-            for (msg in _groupMessages.value.takeLast(300)) {
-                groupArr.put(msg.toJson())
-            }
+            for (msg in _groupMessages.value.takeLast(300)) { groupArr.put(msg.toJson()) }
             prefs.edit().putString("group_messages", groupArr.toString()).apply()
-
             val privateObj = JSONObject()
             for ((friendId, list) in _privateMessages.value) {
-                val arr = JSONArray()
-                for (msg in list.takeLast(300)) {
-                    arr.put(msg.toJson())
-                }
-                privateObj.put(friendId, arr)
+                val arr = JSONArray(); for (msg in list.takeLast(300)) { arr.put(msg.toJson()) }; privateObj.put(friendId, arr)
             }
             prefs.edit()
                 .putString("private_messages", privateObj.toString())
                 .putStringSet("archived_private_chats", _archivedPrivateChats.value)
                 .putStringSet("blocked_user_ids", _blockedUserIds.value)
                 .apply()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        } catch (_: Exception) { /* ignore */ }
     }
 
     private fun mergePeersAndFriends() {
@@ -587,46 +626,23 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val activeIds = _connectedPeerIds.value
         val blocked = _blockedUserIds.value
         val byId = LinkedHashMap<String, PeerUser>()
-
         for (u in cachedRemoteUsers) {
             val uid = u.id.trim().lowercase()
             if (uid.isEmpty() || uid == myId || uid in blocked) continue
-            byId[uid] = u.copy(
-                id = uid,
-                username = u.username.trim().lowercase().ifEmpty { uid },
-                isFriend = cachedFriendIds.contains(uid),
-                isOnline = u.isOnline || activeIds.contains(uid)
-            )
+            byId[uid] = u.copy(id = uid, isFriend = cachedFriendIds.contains(uid), isOnline = u.isOnline || activeIds.contains(uid))
         }
-
-        // Include peers discovered directly via P2P even if directory snapshot hasn't arrived yet
         for (existing in _peers.value) {
             val eid = existing.id.trim().lowercase()
             if (eid.isEmpty() || eid == myId || eid in blocked || byId.containsKey(eid)) continue
             if (activeIds.contains(eid) || cachedFriendIds.contains(eid)) {
-                byId[eid] = existing.copy(
-                    id = eid,
-                    username = eid,
-                    isFriend = cachedFriendIds.contains(eid),
-                    isOnline = activeIds.contains(eid)
-                )
+                byId[eid] = existing.copy(id = eid, isFriend = cachedFriendIds.contains(eid), isOnline = activeIds.contains(eid))
             }
         }
-
-        // Guarantee saved friends always appear even before full directory loads
         for (friendId in cachedFriendIds) {
             val fid = friendId.trim().lowercase()
             if (fid.isEmpty() || fid == myId || fid in blocked || byId.containsKey(fid)) continue
-            byId[fid] = PeerUser(
-                id = fid,
-                username = fid,
-                fullName = fid,
-                statusMessage = "Memuat profil...",
-                isOnline = activeIds.contains(fid),
-                isFriend = true
-            )
+            byId[fid] = PeerUser(id = fid, username = fid.take(8), fullName = fid.take(8), statusMessage = "Memuat profil...", isOnline = activeIds.contains(fid), isFriend = true)
         }
-
         _peers.value = byId.values.sortedWith(
             compareByDescending<PeerUser> { activeIds.contains(it.id) }
                 .thenByDescending { it.isFriend }
@@ -635,489 +651,181 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun startDirectoryListeners(username: String) {
-        stopDirectoryListeners()
-        val cleanUsername = username.trim().lowercase()
-
-        // 1. Current user profile & friends list (Firestore - real-time across devices)
-        currentUserListener = db.collection("users").document(cleanUsername)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    _isOnlineConnected.value = false
-                    _onlineError.value = friendlyFirestoreError(error)
-                    return@addSnapshotListener
-                }
-                if (snapshot != null && snapshot.exists()) {
-                    // Treat cache/server snapshots as connected; Firestore syncs in background.
-                    _isOnlineConnected.value = true
-
-                    val fullName = snapshot.getString("fullName") ?: cleanUsername
-                    val status = snapshot.getString("statusMessage") ?: "Online (P2P Ready)"
-                    val isOnline = snapshot.getBoolean("isOnline") ?: true
-                    val friends = parseFriendIds(snapshot.get("friends"))
-                    val reqs = parseFriendIds(snapshot.get("friendRequests"))
-                    cachedFriendIds = friends
-                    saveFriendsCache(cleanUsername, friends)
-
-                    val newReqs = reqs.toList()
-                    val oldReqs = _friendRequests.value
-                    if (!isFirstFriendRequestSync) {
-                        val addedReqs = newReqs.filter { !oldReqs.contains(it) }
-                        addedReqs.forEach { requester ->
-                            com.sixcy.randooom.notif.ChatNotifications.showFriendRequestNotification(getApplication(), requester)
-                        }
-                    } else {
-                        isFirstFriendRequestSync = false
-                    }
-                    _friendRequests.value = newReqs
-
-                    val updatedUser = PeerUser(
-                        id = cleanUsername,
-                        username = cleanUsername,
-                        fullName = fullName,
-                        statusMessage = status,
-                        isOnline = isOnline,
-                        photoBase64 = snapshot.getString("photoBase64")?.ifBlank { null } ?: _currentUser.value?.photoBase64
-                    )
-                    _currentUser.value = updatedUser
-                    cacheAccount(updatedUser)
-                    mergePeersAndFriends()
-                }
-            }
-
-        // 2. All registered users for online discovery & P2P ID lookup
-        usersListener = db.collection("users")
-            .addSnapshotListener { snapshots, error ->
-                if (error != null) {
-                    _isOnlineConnected.value = false
-                    _onlineError.value = friendlyFirestoreError(error)
-                    return@addSnapshotListener
-                }
-                if (snapshots != null) {
-                    _isOnlineConnected.value = true
-                    cachedRemoteUsers = snapshots.documents.mapNotNull { doc ->
-                        val uName = (doc.getString("username") ?: doc.id).trim().lowercase()
-                        if (uName.isBlank()) return@mapNotNull null
-                        PeerUser(
-                            id = uName,
-                            username = uName,
-                            fullName = doc.getString("fullName") ?: uName,
-                            statusMessage = doc.getString("statusMessage") ?: "Available (Ready for P2P)",
-                            isOnline = doc.getBoolean("isOnline") ?: false,
-                            isFriend = cachedFriendIds.contains(uName),
-                            photoBase64 = doc.getString("photoBase64")?.ifBlank { null }
-                        )
-                    }
-                    mergePeersAndFriends()
-                    connectToOnlinePeers()
-                }
-            }
-
-        // 3. Semua grup yang diikuti pengguna (query array-contains, real-time)
-        startGroupsListener(cleanUsername)
-
-        // Chat uses Nostr only. Firebase tetap dipakai untuk auth/profil/grup/presence.
+    private fun startDirectoryListeners(userId: String) {
+        // Nostr-only: no server listeners. Presence comes from profile messages.
+        // Request peers to announce themselves.
+        broadcastProfilePresence(online = true)
     }
 
-    private fun stopDirectoryListeners() {
-        currentUserListener?.remove()
-        currentUserListener = null
-        usersListener?.remove()
-        usersListener = null
-        groupsListener?.remove()
-        groupsListener = null
+    private fun stopDirectoryListeners() { /* no-op for Nostr */ }
 
+    private fun broadcastProfilePresence(online: Boolean) {
+        val user = _currentUser.value ?: return
+        val profile = JSONObject().apply {
+            put("username", user.username)
+            put("fullName", user.fullName)
+            put("statusMessage", if (online) user.statusMessage else "Offline")
+            put("isOnline", online)
+            put("photoBase64", user.photoBase64 ?: "")
+        }
+        val msg = PeerMessage(
+            type = "profile",
+            senderId = user.id,
+            senderName = user.fullName,
+            senderUsername = user.username,
+            content = profile.toString()
+        )
+        publishViaNostr(msg)
     }
-
-    /** Dengarkan grup yang memberIds-nya memuat username kita, tanpa mengubah dokumen user lain. */
-    private fun startGroupsListener(username: String) {
-        groupsListener?.remove()
-        groupsListener = db.collection("groups")
-            .whereArrayContains("memberIds", username.trim().lowercase())
-            .addSnapshotListener { snapshots, error ->
-                if (error != null) {
-                    _onlineError.value = friendlyFirestoreError(error)
-                    return@addSnapshotListener
-                }
-                val groups = snapshots?.documents?.mapNotNull { ChatGroup.fromMap(it.data) }
-                    ?: emptyList()
-                _chatGroups.value = groups
-                saveChatGroups()
-                groups.forEach { group ->
-                    group.memberIds.filter { it != _currentUser.value?.id }.forEach { connectToPeer(it) }
-                }
-            }
-    }
-
-    // Firebase chat listeners removed (Nostr-only chat).
-
-
-
-
-
-
-
 
     fun isUsernameAvailable(username: String): Boolean {
-        val cleanUsername = username.trim().lowercase()
-        if (cleanUsername.isEmpty()) return false
-        val takenInRemote = cachedRemoteUsers.any { it.username.equals(cleanUsername, ignoreCase = true) }
-        val takenInCurrent = _currentUser.value?.username?.equals(cleanUsername, ignoreCase = true) == true
+        val clean = username.trim().lowercase()
+        if (clean.isEmpty()) return false
+        val takenInRemote = cachedRemoteUsers.any { it.username.equals(clean, ignoreCase = true) && it.id != _currentUser.value?.id }
+        val takenInCurrent = _currentUser.value?.username?.equals(clean, ignoreCase = true) == true
         return !(takenInRemote || takenInCurrent)
     }
 
-    fun registerUser(
-        fullName: String,
-        username: String,
-        email: String,
-        password: String,
-        onResult: (Boolean, String?) -> Unit
-    ) {
+    fun getNostrPublicKey(): String = runCatching { nostrSigner.npub() }.getOrDefault("")
+    fun getNostrSecretKey(): String = runCatching { nostrSigner.nsec().orEmpty() }.getOrDefault("")
+
+    suspend fun createEncryptedNsecBackup(password: String): String {
+        if (!_isCreatingBackup.compareAndSet(false, true)) error("Proses cadangan sedang berjalan.")
+        try {
+            val privHex = nostrSigner.privKeyHex().orEmpty()
+            require(privHex.isNotBlank()) { "Kunci akun belum tersedia." }
+            require(password.length >= 8) { "Password akun minimal 8 karakter." }
+            val logN = com.sixcy.randooom.nostr.KeyEncryption.recommendedLogN(getApplication())
+            val ncrypt = com.sixcy.randooom.nostr.KeyEncryption.encryptPrivKeyHexToNip49(privHex, password.toCharArray(), logN)
+            val user = _currentUser.value
+            val backup = com.sixcy.randooom.nostr.NostrBackupFile(
+                pubkeyHex = nostrSigner.pubKeyHex(),
+                npub = nostrSigner.npub(),
+                ncryptsec = ncrypt,
+                displayName = user?.fullName ?: user?.username.orEmpty()
+            )
+            val json = backup.toJson()
+            prefs.edit()
+                .remove("last_backup_payload")
+                .putLong("last_backup_at", System.currentTimeMillis())
+                .putString("last_backup_filename", com.sixcy.randooom.nostr.NostrBackupFile.defaultFileName(backup.displayName, backup.pubkeyHex))
+                .putBoolean("needs_rebackup", false)
+                .apply()
+            return json
+        } finally {
+            _isCreatingBackup.value = false
+        }
+    }
+
+    fun getBackupFileName(): String {
+        val user = _currentUser.value
+        val name = user?.fullName ?: user?.username ?: "akun"
+        val pub = runCatching { nostrSigner.pubKeyHex() }.getOrDefault("000000")
+        return com.sixcy.randooom.nostr.NostrBackupFile.defaultFileName(name, pub)
+    }
+
+    fun parseBackupPreview(payload: String): Pair<String, String>? {
+        return runCatching {
+            val f = com.sixcy.randooom.nostr.NostrBackupFile.parse(payload.trim())
+            (f.displayName.ifBlank { "Akun Randooom" }) to com.sixcy.randooom.nostr.NostrBackupFile.shortTag(f.pubkeyHex)
+        }.getOrNull()
+    }
+
+    fun restoreFromEncryptedNsec(payload: String, password: String, fullName: String, username: String, onResult: (Boolean, String?) -> Unit) {
+        if (!_isRestoringBackup.compareAndSet(false, true)) {
+            onResult(false, "Pemulihan sedang diproses. Tunggu sebentar.")
+            return
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            val passwordChars = password.toCharArray()
+            var privBytes: ByteArray? = null
+            try {
+                val trimmed = payload.trim()
+                val backup = runCatching { com.sixcy.randooom.nostr.NostrBackupFile.parse(trimmed) }.getOrNull()
+                val ncrypt = backup?.ncryptsec ?: trimmed
+                val hex = com.sixcy.randooom.nostr.KeyEncryption.decryptToPrivKeyHex(ncrypt, passwordChars, getApplication())
+                privBytes = com.sixcy.randooom.nostr.Nip19.hexToBytes(hex)
+                val kp = com.vitorpamplona.quartz.nip01Core.crypto.KeyPair(privBytes, ByteArray(0), true)
+                val derivedPub = com.sixcy.randooom.nostr.Nip19.bytesToHex(kp.pubKey)
+                if (backup != null) {
+                    require(derivedPub.equals(backup.pubkeyHex, ignoreCase = true)) { "File cadangan rusak atau isinya tidak cocok." }
+                }
+                val name = fullName.trim().ifBlank { backup?.displayName?.ifBlank { "Pengguna Randooom" } ?: "Pengguna Randooom" }
+                val user = username.trim().lowercase().ifBlank { "user_${derivedPub.take(6)}" }
+                require(name.isNotBlank()) { "Nama tampilan tidak valid." }
+                require(user.length >= 3) { "Username tidak valid." }
+                nostrSigner.importPrivateKeyHex(hex)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    createOrLoginProfile(name, user, onResult)
+                }
+            } catch (_: OutOfMemoryError) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    onResult(false, "Memori perangkat sedang penuh. Tutup aplikasi lain lalu coba lagi.")
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                val friendly = when {
+                    msg.contains("Memori perangkat", true) -> msg
+                    msg.contains("tidak cocok", true) || msg.contains("rusak", true) || msg.contains("membutuhkan memori", true) -> msg
+                    msg.contains("dikenali", true) || msg.contains("tidak valid", true) || msg.contains("belum didukung", true) -> "File cadangan tidak valid."
+                    msg.contains("Password salah", true) -> "Password salah. Pastikan huruf besar dan kecil sudah sesuai."
+                    else -> "Password salah. Pastikan huruf besar dan kecil sudah sesuai."
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(false, friendly) }
+            } finally {
+                passwordChars.fill('\u0000')
+                privBytes?.fill(0)
+                _isRestoringBackup.value = false
+            }
+        }
+    }
+
+    fun createOrLoginProfile(fullName: String, username: String, onResult: (Boolean, String?) -> Unit) {
         val cleanFullName = fullName.trim()
         val cleanUsername = username.trim().lowercase()
-        val cleanEmail = email.trim()
-
-        if (cleanFullName.isEmpty() || cleanUsername.isEmpty() || cleanEmail.isEmpty() || password.isEmpty()) {
-            onResult(false, "Semua kolom wajib diisi.")
-            return
-        }
-        if (cleanUsername.length < 3 || !cleanUsername.matches(Regex("^[a-z0-9_]+$"))) {
-            onResult(false, "Username minimal 3 karakter (huruf kecil, angka, atau garis bawah).")
-            return
-        }
-        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "Format email tidak valid.")
-            return
-        }
-        if (password.length < 6) {
-            onResult(false, "Password minimal 6 karakter.")
-            return
-        }
-
-        auth.createUserWithEmailAndPassword(cleanEmail, password)
-            .addOnSuccessListener { authResult ->
-                val createdUser = authResult.user
-                if (createdUser == null) {
-                    onResult(false, "Gagal membuat akun autentikasi.")
-                    return@addOnSuccessListener
-                }
-
-                val docRef = db.collection("users").document(cleanUsername)
-                docRef.get(Source.SERVER)
-                    .addOnSuccessListener { existing ->
-                        if (existing.exists()) {
-                            createdUser.delete().addOnCompleteListener {
-                                auth.signOut()
-                                onResult(false, "Username '@$cleanUsername' sudah digunakan. Pilih username lain.")
-                            }
-                            return@addOnSuccessListener
-                        }
-
-                        val now = System.currentTimeMillis()
-                        val user = PeerUser(
-                            id = cleanUsername,
-                            username = cleanUsername,
-                            fullName = cleanFullName,
-                            statusMessage = "Online (P2P Ready)",
-                            isOnline = true
-                        )
-
-                        val userData = hashMapOf<String, Any>(
-                            "username" to cleanUsername,
-                            "fullName" to cleanFullName,
-                            "statusMessage" to user.statusMessage,
-                            "friends" to emptyList<String>(),
-                            "isOnline" to true,
-                            "lastSeen" to now,
-                            "createdAt" to now,
-                            "authUid" to createdUser.uid
-                        )
-
-                        docRef.set(userData)
-                            .addOnSuccessListener {
-                                cacheAccount(user)
-                                _currentUser.value = user
-                                cachedFriendIds = emptySet()
-                                saveSession(user.username)
-                                startDirectoryListeners(user.username)
-
-                                val welcomeMsg = PeerMessage(
-                                    type = "group",
-                                    senderId = "system",
-                                    senderName = "Sistem Grup",
-                                    content = "Selamat datang ${user.fullName} (@${user.username}) di Randooom!"
-                                )
-                                _groupMessages.update { it + welcomeMsg }
-                                saveChatHistory()
-
-                                initPeerEngineIfReady()
-                                onResult(true, null)
-                            }
-                            .addOnFailureListener { e ->
-                                val errMsg = friendlyFirestoreError(e)
-                                createdUser.delete().addOnCompleteListener {
-                                    auth.signOut()
-                                    onResult(false, errMsg)
-                                }
-                            }
-                    }
-                    .addOnFailureListener { e ->
-                        val errMsg = friendlyFirestoreError(e)
-                        createdUser.delete().addOnCompleteListener {
-                            auth.signOut()
-                            onResult(false, errMsg)
-                        }
-                    }
-            }
-            .addOnFailureListener { e ->
-                onResult(false, friendlyAuthError(e))
-            }
-    }
-
-    fun loginUser(
-        email: String,
-        password: String,
-        onResult: (Boolean, String?) -> Unit
-    ) {
-        val cleanEmail = email.trim()
-        if (cleanEmail.isEmpty() || password.isEmpty()) {
-            onResult(false, "Email dan password wajib diisi.")
-            return
-        }
-        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "Format email tidak valid.")
-            return
-        }
-
-        auth.signInWithEmailAndPassword(cleanEmail, password)
-            .addOnSuccessListener { authResult ->
-                val firebaseUser = authResult.user
-                if (firebaseUser == null) {
-                    onResult(false, "Gagal masuk ke akun.")
-                    return@addOnSuccessListener
-                }
-
-                db.collection("users")
-                    .whereEqualTo("authUid", firebaseUser.uid)
-                    .limit(1)
-                    .get(Source.SERVER)
-                    .addOnSuccessListener { snapshot ->
-                        val document = snapshot.documents.firstOrNull()
-                        if (document == null) {
-                            auth.signOut()
-                            onResult(false, "Profil akun tidak ditemukan. Silakan daftar baru.")
-                            return@addOnSuccessListener
-                        }
-
-                        completeLoginFromDocument(document)
-                        onResult(true, null)
-                    }
-                    .addOnFailureListener { e ->
-                        auth.signOut()
-                        onResult(false, friendlyFirestoreError(e))
-                    }
-            }
-            .addOnFailureListener { e ->
-                onResult(false, friendlyAuthError(e))
-            }
-    }
-
-    private fun completeLoginFromDocument(document: DocumentSnapshot) {
-        val username = (document.getString("username") ?: document.id).trim().lowercase()
-        val fullName = document.getString("fullName") ?: username
-        val status = document.getString("statusMessage") ?: "Online (P2P Ready)"
-        val friends = parseFriendIds(document.get("friends"))
-        val reqs = parseFriendIds(document.get("friendRequests"))
-        cachedFriendIds = friends
-        saveFriendsCache(username, friends)
-        _friendRequests.value = reqs.toList()
-
-        val remoteUser = PeerUser(
-            id = username,
-            username = username,
-            fullName = fullName,
-            statusMessage = status,
+        if (cleanFullName.isEmpty() || cleanUsername.isEmpty()) { onResult(false, "Nama dan username wajib diisi."); return }
+        if (cleanUsername.length < 3 || !cleanUsername.matches(Regex("^[a-z0-9_]+$"))) { onResult(false, "Username minimal 3 karakter (huruf kecil, angka, atau garis bawah)."); return }
+        val pubKey = try { nostrSigner.pubKeyHex() } catch (e: Exception) { onResult(false, "Gagal memuat kunci Nostr: ${e.message}"); return }
+        val user = PeerUser(
+            id = pubKey,
+            username = cleanUsername,
+            fullName = cleanFullName,
+            statusMessage = "Online (Nostr)",
             isOnline = true,
-            photoBase64 = document.getString("photoBase64")?.ifBlank { null }
+            photoBase64 = _currentUser.value?.photoBase64
         )
-
-        document.reference.set(
-            mapOf(
-                "isOnline" to true,
-                "lastSeen" to System.currentTimeMillis()
-            ),
-            SetOptions.merge()
-        )
-
-        cacheAccount(remoteUser)
-        _currentUser.value = remoteUser
-        saveSession(remoteUser.username)
+        cacheAccount(user)
+        cachedFriendIds = loadFriendsCache(pubKey)
+        _friendRequests.value = loadFriendRequests(pubKey)
+        _currentUser.value = user
+        val existingCreated = prefs.getLong("account_created_at", 0L)
+        if (existingCreated <= 0L) {
+            prefs.edit().putLong("account_created_at", System.currentTimeMillis()).apply()
+        }
+        prefs.edit().putString("current_username", cleanUsername).putString("current_fullname", cleanFullName).apply()
+        saveSession(pubKey)
         mergePeersAndFriends()
-        startDirectoryListeners(remoteUser.username)
+        filterGroupsForCurrentUser()
         initPeerEngineIfReady()
+        broadcastProfilePresence(true)
+        onResult(true, null)
     }
 
-
-
-    /** Batalkan alur Google yang belum sempat dibuatkan profilnya (user menekan Batal). */
-    fun abortGoogleSignIn() {
-        auth.signOut()
-    }
-
-    fun createGoogleUserProfile(
-        uid: String,
-        fullName: String,
-        candidate: String,
-        onResult: (Boolean, String?) -> Unit
-    ) {
-        val cleanCandidate = candidate.trim().lowercase()
-        if (cleanCandidate.length < 3 || !cleanCandidate.matches(Regex("^[a-z0-9_]+$"))) {
-            onResult(false, "Username minimal 3 karakter (huruf kecil, angka, atau garis bawah).")
-            return
-        }
-        if (auth.currentUser?.uid != uid) {
-            onResult(false, "Sesi Google berakhir. Silakan masuk lagi dengan Google.")
-            return
-        }
-
-        val docRef = db.collection("users").document(cleanCandidate)
-        docRef.get(Source.SERVER)
-            .addOnSuccessListener { existing ->
-                if (existing.exists()) {
-                    onResult(false, "Username '@$cleanCandidate' sudah digunakan. Pilih yang lain.")
-                    return@addOnSuccessListener
-                }
-
-                val now = System.currentTimeMillis()
-                val safeName = fullName.trim().ifEmpty { cleanCandidate }.take(100)
-                val user = PeerUser(
-                    id = cleanCandidate,
-                    username = cleanCandidate,
-                    fullName = safeName,
-                    statusMessage = "Online (P2P Ready)",
-                    isOnline = true
-                )
-                val userData = hashMapOf<String, Any>(
-                    "username" to cleanCandidate,
-                    "fullName" to safeName,
-                    "statusMessage" to user.statusMessage,
-                    "friends" to emptyList<String>(),
-                    "isOnline" to true,
-                    "lastSeen" to now,
-                    "createdAt" to now,
-                    "authUid" to uid
-                )
-
-                docRef.set(userData)
-                    .addOnSuccessListener {
-                        cacheAccount(user)
-                        _currentUser.value = user
-                        cachedFriendIds = emptySet()
-                        saveSession(user.username)
-                        startDirectoryListeners(user.username)
-
-                        val welcomeMsg = PeerMessage(
-                            type = "group",
-                            senderId = "system",
-                            senderName = "Sistem Grup",
-                            content = "Selamat datang ${user.fullName} (@${user.username}) di Randooom!"
-                        )
-                        _groupMessages.update { it + welcomeMsg }
-                        saveChatHistory()
-
-                        initPeerEngineIfReady()
-                        onResult(true, null)
-                    }
-                    .addOnFailureListener { e ->
-                        onResult(false, friendlyFirestoreError(e))
-                    }
-            }
-            .addOnFailureListener { e ->
-                onResult(false, friendlyFirestoreError(e))
-            }
-    }
-
-    fun signInWithGoogleIdToken(idToken: String, onResult: (Boolean, Boolean, String?, String?, String?) -> Unit) {
-        val credential = GoogleAuthProvider.getCredential(idToken, null)
-        auth.signInWithCredential(credential)
-            .addOnSuccessListener { authResult ->
-                val firebaseUser = authResult.user
-                if (firebaseUser == null) {
-                    onResult(false, false, null, null, "Gagal masuk dengan akun Google.")
-                    return@addOnSuccessListener
-                }
-
-                db.collection("users")
-                    .whereEqualTo("authUid", firebaseUser.uid)
-                    .limit(1)
-                    .get(Source.SERVER)
-                    .addOnSuccessListener { snapshot ->
-                        val document = snapshot.documents.firstOrNull()
-                        if (document != null) {
-                            completeLoginFromDocument(document)
-                            onResult(true, false, null, null, null)
-                        } else {
-                            val emailStr = (firebaseUser.email ?: "").toString()
-                            val atIdx = emailStr.indexOf("@")
-                            val nameBase = if (atIdx != -1) emailStr.substring(0, atIdx) else emailStr
-                            val rawName = (firebaseUser.displayName ?: if (nameBase.isNotEmpty()) nameBase else "user").toString()
-                            val suggestedUsername = rawName.lowercase().replace(Regex("[^a-z0-9_]"), "").take(15)
-                            val baseSuggestion = suggestedUsername.ifEmpty { "user" }
-                            val safeSuggestion = if (baseSuggestion.length < 3) {
-                                (baseSuggestion + "user").take(15)
-                            } else {
-                                baseSuggestion
-                            }
-                            val fUid = firebaseUser.uid.toString()
-                            val fName = (firebaseUser.displayName ?: rawName).toString()
-                            onResult(true, true, fUid, fName, safeSuggestion)
-                        }
-                    }
-                    .addOnFailureListener { e ->
-                        auth.signOut()
-                        onResult(false, false, null, null, friendlyFirestoreError(e))
-                    }
-            }
-            .addOnFailureListener { e ->
-                onResult(false, false, null, null, friendlyAuthError(e))
-            }
-    }
-
-    fun sendPasswordReset(email: String, onResult: (Boolean, String) -> Unit) {
-        val cleanEmail = email.trim()
-        if (cleanEmail.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "Masukkan email yang valid terlebih dahulu.")
-            return
-        }
-        auth.sendPasswordResetEmail(cleanEmail)
-            .addOnSuccessListener {
-                onResult(true, "Link reset password telah dikirim ke $cleanEmail.")
-            }
-            .addOnFailureListener { e ->
-                onResult(false, friendlyAuthError(e))
-            }
-    }
+    // Legacy helper names
+    fun registerUser(fullName: String, username: String, email: String, password: String, onResult: (Boolean, String?) -> Unit) = createOrLoginProfile(fullName, username, onResult)
 
     fun setOnlineStatus(online: Boolean) {
         val user = _currentUser.value ?: return
-        if (auth.currentUser == null) return
-        db.collection("users").document(user.username)
-            .set(
-                mapOf(
-                    "isOnline" to online,
-                    "lastSeen" to System.currentTimeMillis()
-                ),
-                SetOptions.merge()
-            )
-        if (online) {
-            initPeerEngineIfReady()
-            connectToOnlinePeers()
-        }
+        _currentUser.value = user.copy(isOnline = online)
+        if (online) { initPeerEngineIfReady(); connectToOnlinePeers() }
+        broadcastProfilePresence(online)
     }
 
     fun logoutUser() {
-        val prevUser = _currentUser.value
-        val prevUid = auth.currentUser?.uid
+        broadcastProfilePresence(false)
+        runCatching { nostrSigner.clearKeys() }
         stopDirectoryListeners()
         _isP2pReady.value = false
         _connectedPeerIds.value = emptySet()
@@ -1128,24 +836,6 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         cachedFriendIds = emptySet()
         _peers.value = emptyList()
         saveSession(null)
-
-        if (prevUser != null && prevUid != null) {
-            db.collection("users").document(prevUser.username)
-                .set(
-                    mapOf(
-                        "isOnline" to false,
-                        "lastSeen" to System.currentTimeMillis()
-                    ),
-                    SetOptions.merge()
-                )
-                .addOnCompleteListener {
-                    if (_currentUser.value == null && auth.currentUser?.uid == prevUid) {
-                        auth.signOut()
-                    }
-                }
-        } else {
-            auth.signOut()
-        }
     }
 
     fun updateStatusMessage(newStatus: String) {
@@ -1154,12 +844,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val updated = user.copy(statusMessage = cleanStatus)
         _currentUser.value = updated
         cacheAccount(updated)
-
-        db.collection("users").document(user.username)
-            .set(mapOf("statusMessage" to cleanStatus), SetOptions.merge())
-            .addOnFailureListener { e ->
-                _onlineError.value = friendlyFirestoreError(e)
-            }
+        prefs.edit().putString("current_status", cleanStatus).apply()
+        broadcastProfilePresence(true)
     }
 
     fun updateFullName(fullName: String) {
@@ -1169,12 +855,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val updated = user.copy(fullName = cleanName)
         _currentUser.value = updated
         cacheAccount(updated)
-
-        db.collection("users").document(user.username)
-            .set(mapOf("fullName" to cleanName), SetOptions.merge())
-            .addOnFailureListener { e ->
-                _onlineError.value = friendlyFirestoreError(e)
-            }
+        prefs.edit().putString("current_fullname", cleanName).apply()
+        broadcastProfilePresence(true)
     }
 
     fun updateProfilePhoto(photoBase64: String) {
@@ -1182,354 +864,177 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val updated = user.copy(photoBase64 = photoBase64)
         _currentUser.value = updated
         cacheAccount(updated)
-
-        db.collection("users").document(user.username)
-            .set(mapOf("photoBase64" to photoBase64), SetOptions.merge())
-            .addOnFailureListener { e ->
-                _onlineError.value = friendlyFirestoreError(e)
-            }
+        broadcastProfilePresence(true)
     }
 
     fun sendFriendRequest(targetPeerId: String, onResult: (Boolean, String?) -> Unit) {
         val user = _currentUser.value ?: return
         val cleanTarget = targetPeerId.trim().lowercase()
-        if (cleanTarget.isEmpty() || cleanTarget == user.username) {
-            onResult(false, "Tidak dapat menambah diri sendiri.")
-            return
-        }
-        if (cachedFriendIds.contains(cleanTarget)) {
-            onResult(false, "Sudah menjadi teman.")
-            return
-        }
-
-        db.collection("users").document(cleanTarget)
-            .set(mapOf<String, Any>("friendRequests" to FieldValue.arrayUnion(user.username)), SetOptions.merge())
-            .addOnSuccessListener {
-                onResult(true, "Permintaan pertemanan terkirim!")
-            }
-            .addOnFailureListener { e ->
-                onResult(false, friendlyFirestoreError(e))
-            }
+        if (cleanTarget.isEmpty() || cleanTarget == user.id.lowercase()) { onResult(false, "Tidak dapat menambah diri sendiri."); return }
+        if (cachedFriendIds.contains(cleanTarget)) { onResult(false, "Sudah menjadi teman."); return }
+        val msg = PeerMessage(type = "friend_request", senderId = user.id, senderName = user.fullName, senderUsername = user.username, targetId = cleanTarget, content = user.username)
+        publishViaNostr(msg)
+        onResult(true, "Permintaan pertemanan terkirim!")
     }
 
     fun acceptFriendRequest(senderId: String, onResult: (Boolean, String?) -> Unit) {
         val user = _currentUser.value ?: return
         val cleanSender = senderId.trim().lowercase()
         if (cleanSender.isEmpty()) return
-
-        val batch = db.batch()
-        val myRef = db.collection("users").document(user.username)
-        val senderRef = db.collection("users").document(cleanSender)
-
-        batch.set(myRef, mapOf<String, Any>("friends" to FieldValue.arrayUnion(cleanSender), "friendRequests" to FieldValue.arrayRemove(cleanSender)), SetOptions.merge())
-        batch.set(senderRef, mapOf<String, Any>("friends" to FieldValue.arrayUnion(user.username)), SetOptions.merge())
-
-        batch.commit()
-            .addOnSuccessListener {
-                cachedFriendIds = cachedFriendIds + cleanSender
-                saveFriendsCache(user.username, cachedFriendIds)
-                _friendRequests.update { it - cleanSender }
-                mergePeersAndFriends()
-                connectToPeer(cleanSender)
-                onResult(true, null)
-            }
-            .addOnFailureListener { e ->
-                onResult(false, friendlyFirestoreError(e))
-            }
+        cachedFriendIds = cachedFriendIds + cleanSender
+        saveFriendsCache(user.id, cachedFriendIds)
+        publishNostrContactList()
+        _friendRequests.update { it - cleanSender }
+        saveFriendRequests(user.id, _friendRequests.value)
+        mergePeersAndFriends()
+        connectToPeer(cleanSender)
+        val msg = PeerMessage(type = "friend_accept", senderId = user.id, senderName = user.fullName, senderUsername = user.username, targetId = cleanSender, content = "accepted")
+        publishViaNostr(msg)
+        onResult(true, null)
     }
 
     fun rejectFriendRequest(senderId: String, onResult: (Boolean, String?) -> Unit) {
         val user = _currentUser.value ?: return
         val cleanSender = senderId.trim().lowercase()
         if (cleanSender.isEmpty()) return
-
-        db.collection("users").document(user.username)
-            .set(mapOf<String, Any>("friendRequests" to FieldValue.arrayRemove(cleanSender)), SetOptions.merge())
-            .addOnSuccessListener {
-                _friendRequests.update { it - cleanSender }
-                onResult(true, null)
-            }
-            .addOnFailureListener { e ->
-                onResult(false, friendlyFirestoreError(e))
-            }
+        _friendRequests.update { it - cleanSender }
+        saveFriendRequests(user.id, _friendRequests.value)
+        val msg = PeerMessage(type = "friend_reject", senderId = user.id, senderName = user.fullName, senderUsername = user.username, targetId = cleanSender, content = "rejected")
+        publishViaNostr(msg)
+        onResult(true, null)
     }
 
     fun connectToPeer(peerId: String) {
         val cleanId = peerId.trim().lowercase()
-        if (cleanId.isEmpty() || cleanId == _currentUser.value?.id) return
+        if (cleanId.isEmpty() || cleanId == _currentUser.value?.id?.lowercase()) return
+        _connectedPeerIds.update { it + cleanId }
+        mergePeersAndFriends()
     }
 
-    private fun flushPendingPrivateMessages(peerId: String) {
-        // No-op: JS engine already flushes queued messages when data channel opens.
-        // Hook reserved for future Tinode/P2P outbox reconciliation.
-        if (peerId.isBlank()) return
+    private fun flushPendingPrivateMessages(peerId: String) { if (peerId.isBlank()) return }
+
+    fun sendGroupMessage(text: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
+        sendGlobalGroupMessage(type = "group", content = text.trim(), replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
     }
 
-    // --- Group Chat via PeerJS P2P ---
-
-    fun sendGroupMessage(
-        text: String,
-        replyToId: String? = null,
-        replyToName: String? = null,
-        replyToContent: String? = null
-    ) {
-        sendGlobalGroupMessage(
-            type = "group",
-            content = text.trim(),
-            replyToId = replyToId,
-            replyToName = replyToName,
-            replyToContent = replyToContent
-        )
-    }
-
-    fun sendGlobalGroupPing() {
-        val user = _currentUser.value ?: return
-        sendGlobalGroupMessage(
-            type = "ping",
-            content = "CUY!!"
-        )
-    }
+    fun sendGlobalGroupPing() { sendGlobalGroupMessage(type = "ping", content = "CUY!!") }
 
     fun sendGlobalGroupMedia(type: String, content: String, caption: String = "") {
         val cleanType = if (type == "video") "video" else "image"
-        val cleanContent = content.trim()
-        if (cleanContent.isEmpty()) return
+        val cleanContent = content.trim(); if (cleanContent.isEmpty()) return
         sendGlobalGroupMessage(type = cleanType, content = cleanContent)
     }
 
-    private fun sendGlobalGroupMessage(
-        type: String,
-        content: String,
-        replyToId: String? = null,
-        replyToName: String? = null,
-        replyToContent: String? = null
-    ) {
+    private fun sendGlobalGroupMessage(type: String, content: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
         val user = _currentUser.value ?: return
-        val cleanContent = content.trim()
-        if (cleanContent.isEmpty()) return
-
-        val msg = PeerMessage(
-            type = type,
-            senderId = user.id,
-            senderName = user.fullName,
-            senderUsername = user.username,
-            content = cleanContent,
-            replyToId = replyToId,
-            replyToName = replyToName,
-            replyToContent = replyToContent
-        )
-
-        _groupMessages.update { current ->
-            if (current.any { it.id == msg.id }) current else current + msg
+        val cleanContent = content.trim(); if (cleanContent.isEmpty()) return
+        val msg = PeerMessage(type = type, senderId = user.id, senderName = user.fullName, senderUsername = user.username, content = cleanContent, replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
+        if (type == "image" || type == "video") {
+            runCatching { MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, type, cleanContent) }
         }
+        _groupMessages.update { current -> if (current.any { it.id == msg.id }) current else current + msg }
         saveChatHistory()
-
-        // Kirim via Nostr (relay pubsub)
         publishViaNostr(msg)
     }
 
-    /** Buat grup baru: simpan metadata grup, lalu hubungkan semua anggota. */
-    fun createGroup(
-        name: String,
-        memberIds: List<String>,
-        onResult: (Boolean, String?) -> Unit
-    ) {
+    fun createGroup(name: String, memberIds: List<String>, onResult: (Boolean, String?) -> Unit) {
         val me = _currentUser.value?.id?.trim()?.lowercase()
-        if (me.isNullOrEmpty()) {
-            onResult(false, "Anda belum masuk.")
-            return
-        }
+        if (me.isNullOrEmpty()) { onResult(false, "Anda belum masuk."); return }
         val cleanName = name.trim().take(60)
-        if (cleanName.length < 2) {
-            onResult(false, "Nama grup minimal 2 karakter.")
-            return
-        }
-        val members = (listOf(me) + memberIds.map { it.trim().lowercase() })
-            .filter { it.isNotEmpty() }
-            .distinct()
-        if (members.size < 2) {
-            onResult(false, "Pilih minimal satu teman untuk membuat grup.")
-            return
-        }
-
+        if (cleanName.length < 2) { onResult(false, "Nama grup minimal 2 karakter."); return }
+        val members = (listOf(me) + memberIds.map { it.trim().lowercase() }).filter { it.isNotEmpty() }.distinct()
+        if (members.size < 2) { onResult(false, "Pilih minimal satu teman untuk membuat grup."); return }
         val group = ChatGroup(name = cleanName, memberIds = members, createdBy = me, adminIds = listOf(me))
-        db.collection("groups").document(group.id)
-            .set(group.toMap())
-            .addOnSuccessListener {
-                _chatGroups.update { current ->
-                    if (current.any { it.id == group.id }) current else current + group
-                }
-                saveChatGroups()
-                group.memberIds.forEach { connectToPeer(it) }
+        _chatGroups.update { current -> if (current.any { it.id == group.id }) current else current + group }
+        saveChatGroups()
+        group.memberIds.forEach { connectToPeer(it) }
+        val welcome = PeerMessage(type = "group", groupId = group.id, senderId = "system", senderName = "Sistem Grup", content = "Grup '${group.name}' dibuat dengan ${group.memberIds.size} anggota.")
+        _groupChatMessages.update { current -> current + (group.id to ((current[group.id] ?: emptyList()) + welcome)) }
+        saveGroupChatHistory()
+        broadcastGroupSync(group)
+        onResult(true, null)
+    }
 
-                val welcome = PeerMessage(
-                    type = "group",
-                    groupId = group.id,
-                    senderId = "system",
-                    senderName = "Sistem Grup",
-                    content = "Grup '${group.name}' dibuat dengan ${group.memberIds.size} anggota."
-                )
-                _groupChatMessages.update { current ->
-                    current + (group.id to ((current[group.id] ?: emptyList()) + welcome))
-                }
-                saveGroupChatHistory()
-                onResult(true, null)
-            }
-            .addOnFailureListener { e ->
-                onResult(false, friendlyFirestoreError(e))
-            }
+    private fun broadcastGroupSync(group: ChatGroup, extraType: String = "group_sync") {
+        val user = _currentUser.value ?: return
+        val payload = JSONObject().apply {
+            put("groupId", group.id)
+            put("name", group.name)
+            put("memberIds", JSONArray(group.memberIds))
+            put("adminIds", JSONArray(group.effectiveAdminIds()))
+            put("createdBy", group.createdBy)
+            put("createdAt", group.createdAt)
+        }
+        group.memberIds.filter { it != user.id.lowercase() }.forEach { memberId ->
+            publishViaNostr(PeerMessage(type = extraType, senderId = user.id, senderName = user.fullName, senderUsername = user.username, targetId = memberId, groupId = group.id, content = payload.toString()))
+        }
+        publishNostrGroupMetadata(group)
     }
 
     fun inviteToGroup(groupId: String, friendIds: List<String>, onResult: (Boolean, String?) -> Unit) {
         val me = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
-        val group = _chatGroups.value.firstOrNull { it.id == groupId }
-        if (group == null) {
-            onResult(false, "Grup tidak ditemukan.")
-            return
-        }
-        if (!group.isAdmin(me)) {
-            onResult(false, "Hanya admin yang bisa mengundang anggota.")
-            return
-        }
-        val toAdd = friendIds.map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() && it != me && !group.memberIds.contains(it) }
-            .distinct()
-        if (toAdd.isEmpty()) {
-            onResult(false, "Tidak ada teman baru untuk diundang.")
-            return
-        }
-        val updatedMembers = (group.memberIds + toAdd).distinct()
-        db.collection("groups").document(groupId)
-            .set(mapOf("memberIds" to updatedMembers), SetOptions.merge())
-            .addOnSuccessListener {
-                val updatedGroup = group.copy(memberIds = updatedMembers)
-                _chatGroups.update { list -> list.map { if (it.id == groupId) updatedGroup else it } }
-                saveChatGroups()
-                toAdd.forEach { connectToPeer(it) }
-                val sys = PeerMessage(
-                    type = "group",
-                    groupId = groupId,
-                    senderId = "system",
-                    senderName = "Sistem Grup",
-                    content = "${toAdd.size} anggota baru diundang ke grup."
-                )
-                _groupChatMessages.update { current ->
-                    val msgs = current[groupId] ?: emptyList()
-                    current + (groupId to (msgs + sys))
-                }
-                saveGroupChatHistory()
-                onResult(true, null)
-            }
-            .addOnFailureListener { e -> onResult(false, friendlyFirestoreError(e)) }
+        val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: run { onResult(false, "Grup tidak ditemukan."); return }
+        if (!group.isAdmin(me)) { onResult(false, "Hanya admin yang bisa mengundang anggota."); return }
+        val toAdd = friendIds.map { it.trim().lowercase() }.filter { it.isNotEmpty() && it != me && !group.memberIds.contains(it) }.distinct()
+        if (toAdd.isEmpty()) { onResult(false, "Tidak ada teman baru untuk diundang."); return }
+        val updatedGroup = group.copy(memberIds = (group.memberIds + toAdd).distinct())
+        _chatGroups.update { list -> list.map { if (it.id == groupId) updatedGroup else it } }
+        saveChatGroups()
+        toAdd.forEach { connectToPeer(it) }
+        val sys = PeerMessage(type = "group", groupId = groupId, senderId = "system", senderName = "Sistem Grup", content = "${toAdd.size} anggota baru diundang ke grup.")
+        _groupChatMessages.update { current -> val msgs = current[groupId] ?: emptyList(); current + (groupId to (msgs + sys)) }
+        saveGroupChatHistory()
+        broadcastGroupSync(updatedGroup)
+        onResult(true, null)
     }
 
     fun leaveGroup(groupId: String, onResult: (Boolean, String?) -> Unit) {
         val me = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
-        val group = _chatGroups.value.firstOrNull { it.id == groupId }
-        if (group == null) { onResult(false, "Grup tidak ditemukan."); return }
+        val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: run { onResult(false, "Grup tidak ditemukan."); return }
         if (!group.memberIds.contains(me)) { onResult(false, "Anda bukan anggota grup."); return }
-        val updatedMembers = group.memberIds.filter { it != me }
-        val updatedAdmins = group.effectiveAdminIds().filter { it != me }
-        db.collection("groups").document(groupId)
-            .set(mapOf("memberIds" to updatedMembers, "adminIds" to updatedAdmins), SetOptions.merge())
-            .addOnSuccessListener {
-                _chatGroups.update { list -> list.filterNot { it.id == groupId } }
-                saveChatGroups()
-                _groupChatMessages.update { it - groupId }
-                saveGroupChatHistory()
-                onResult(true, null)
-            }
-            .addOnFailureListener { e -> onResult(false, friendlyFirestoreError(e)) }
+        val updatedGroup = group.copy(memberIds = group.memberIds.filter { it != me }, adminIds = group.effectiveAdminIds().filter { it != me })
+        broadcastGroupSync(updatedGroup, extraType = "group_leave")
+        _chatGroups.update { list -> list.filterNot { it.id == groupId } }
+        saveChatGroups()
+        _groupChatMessages.update { it - groupId }
+        saveGroupChatHistory()
+        onResult(true, null)
     }
 
     fun deleteGroup(groupId: String, onResult: (Boolean, String?) -> Unit) {
         val me = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
-        val group = _chatGroups.value.firstOrNull { it.id == groupId }
-        if (group == null) { onResult(false, "Grup tidak ditemukan."); return }
+        val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: run { onResult(false, "Grup tidak ditemukan."); return }
         if (!group.isAdmin(me)) { onResult(false, "Hanya admin yang bisa menghapus grup."); return }
-        db.collection("groups").document(groupId)
-            .delete()
-            .addOnSuccessListener {
-                _chatGroups.update { list -> list.filterNot { it.id == groupId } }
-                saveChatGroups()
-                _groupChatMessages.update { it - groupId }
-                saveGroupChatHistory()
-                onResult(true, null)
-            }
-            .addOnFailureListener { e -> onResult(false, friendlyFirestoreError(e)) }
+        broadcastGroupSync(group, extraType = "group_delete")
+        _chatGroups.update { list -> list.filterNot { it.id == groupId } }
+        saveChatGroups()
+        _groupChatMessages.update { it - groupId }
+        saveGroupChatHistory()
+        onResult(true, null)
     }
 
-    /** Kirim pesan ke grup buatan: kirim hanya ke anggota grup. */
-    fun sendGroupChatMessage(
-        groupId: String,
-        text: String,
-        replyToId: String? = null,
-        replyToName: String? = null,
-        replyToContent: String? = null
-    ) {
-        sendNamedGroupMessage(
-            groupId = groupId,
-            type = "group",
-            content = text.trim(),
-            replyToId = replyToId,
-            replyToName = replyToName,
-            replyToContent = replyToContent
-        )
+    fun sendGroupChatMessage(groupId: String, text: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
+        sendNamedGroupMessage(groupId = groupId, type = "group", content = text.trim(), replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
     }
-
-    fun sendGroupChatPing(groupId: String) {
-        val user = _currentUser.value ?: return
-        sendNamedGroupMessage(
-            groupId = groupId,
-            type = "ping",
-            content = "CUY!!"
-        )
-    }
-
+    fun sendGroupChatPing(groupId: String) { sendNamedGroupMessage(groupId = groupId, type = "ping", content = "CUY!!") }
     fun sendGroupChatMedia(groupId: String, type: String, content: String) {
-        val cleanType = if (type == "video") "video" else "image"
-        val cleanContent = content.trim()
-        if (cleanContent.isEmpty()) return
+        val cleanType = if (type == "video") "video" else "image"; val cleanContent = content.trim(); if (cleanContent.isEmpty()) return
         sendNamedGroupMessage(groupId = groupId, type = cleanType, content = cleanContent)
     }
 
-    private fun sendNamedGroupMessage(
-        groupId: String,
-        type: String,
-        content: String,
-        replyToId: String? = null,
-        replyToName: String? = null,
-        replyToContent: String? = null
-    ) {
+    private fun sendNamedGroupMessage(groupId: String, type: String, content: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
         val user = _currentUser.value ?: return
-        val cleanGroupId = groupId.trim()
-        val cleanContent = content.trim()
+        val cleanGroupId = groupId.trim(); val cleanContent = content.trim()
         if (cleanGroupId.isEmpty() || cleanContent.isEmpty()) return
         val group = _chatGroups.value.firstOrNull { it.id == cleanGroupId } ?: return
-
-        val msg = PeerMessage(
-            type = type,
-            groupId = cleanGroupId,
-            senderId = user.id,
-            senderName = user.fullName,
-            senderUsername = user.username,
-            content = cleanContent,
-            replyToId = replyToId,
-            replyToName = replyToName,
-            replyToContent = replyToContent
-        )
-        _groupChatMessages.update { current ->
-            val list = current[cleanGroupId] ?: emptyList()
-            if (list.any { it.id == msg.id }) current else current + (cleanGroupId to (list + msg))
+        val msg = PeerMessage(type = type, groupId = cleanGroupId, senderId = user.id, senderName = user.fullName, senderUsername = user.username, content = cleanContent, replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
+        if (type == "image" || type == "video") {
+            runCatching { MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, type, cleanContent) }
         }
+        _groupChatMessages.update { current -> val list = current[cleanGroupId] ?: emptyList(); if (list.any { it.id == msg.id }) current else current + (cleanGroupId to (list + msg)) }
         saveGroupChatHistory()
-
-        // Kirim via Nostr (relay pubsub)
-        publishViaNostr(msg)
+        group.memberIds.filter { it != user.id }.forEach { memberId -> publishViaNostr(msg.copy(targetId = memberId)) }
     }
-
-    // --- Private Chat, Ping, Typing, Read Receipts via PeerJS P2P ---
-
     fun sendPrivateMessage(
         targetPeerId: String,
         text: String,
@@ -1588,6 +1093,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             msgStatus = "sent"
         )
 
+        runCatching {
+            MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, cleanType, cleanContent)
+        }
+
         _privateMessages.update { currentMap ->
             val list = currentMap[cleanTarget] ?: emptyList()
             if (list.any { it.id == msg.id }) currentMap else currentMap + (cleanTarget to (list + msg))
@@ -1595,12 +1104,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         saveChatHistory()
 
         // Kirim via Nostr (relay pubsub)
-        if (_isP2pReady.value) {
-            publishViaNostr(msg)
-        } else {
-            // coba publish tetap; client akan queue bila relay belum siap
-            publishViaNostr(msg)
-        }
+        publishViaNostr(msg)
     }
 
     fun sendPrivateReaction(targetPeerId: String, targetMessageId: String, emoji: String) {
@@ -1871,9 +1375,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             rootObj.put("private_messages", privateObj)
             rootObj.put("backup_timestamp", System.currentTimeMillis())
 
-            rootObj.toString(2)
+            rootObj.toString()
         } catch (e: Exception) {
-            e.printStackTrace()
             "{}"
         }
     }
@@ -1936,17 +1439,30 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             saveGroupChatHistory()
             true
         } catch (e: Exception) {
-            e.printStackTrace()
             false
         }
     }
 
+    private fun deleteHistoryEventsFromRelays(eventIds: List<String>) {
+        if (eventIds.isEmpty()) return
+        try {
+            val event = nostrSigner.signDeletionEvent(eventIds)
+            nostrClient.publish(event)
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "deleteHistoryEventsFromRelays failed: ${e.message}")
+        }
+    }
+
     fun clearGlobalChat() {
+        val ids = _groupMessages.value.map { it.id }
+        deleteHistoryEventsFromRelays(ids)
         _groupMessages.value = emptyList()
         saveChatHistory()
     }
 
     fun clearGroupChat(groupId: String) {
+        val ids = (_groupChatMessages.value[groupId] ?: emptyList()).map { it.id }
+        deleteHistoryEventsFromRelays(ids)
         _groupChatMessages.update { current ->
             val updated = current.toMutableMap()
             updated[groupId] = emptyList()
@@ -1957,6 +1473,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearPrivateChat(friendId: String) {
         val clean = friendId.trim().lowercase()
+        val ids = (_privateMessages.value[clean] ?: emptyList()).map { it.id }
+        deleteHistoryEventsFromRelays(ids)
         _privateMessages.update { current ->
             val updated = current.toMutableMap()
             updated[clean] = emptyList()
@@ -2000,6 +1518,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     fun isUserBlocked(userId: String): Boolean = _blockedUserIds.value.contains(userId.trim().lowercase())
 
     fun clearAllChats() {
+        val allIds = mutableListOf<String>()
+        allIds.addAll(_groupMessages.value.map { it.id })
+        _groupChatMessages.value.values.forEach { list -> allIds.addAll(list.map { it.id }) }
+        _privateMessages.value.values.forEach { list -> allIds.addAll(list.map { it.id }) }
+        deleteHistoryEventsFromRelays(allIds)
+
         _groupMessages.value = emptyList()
         _groupChatMessages.value = emptyMap()
         _privateMessages.value = emptyMap()
@@ -2057,6 +1581,88 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         when (msg.type) {
+            "profile" -> {
+                if (isFromSelf) return
+                val p = runCatching { JSONObject(msg.content) }.getOrNull() ?: return
+                val user = PeerUser(
+                    id = senderId,
+                    username = p.optString("username", msg.senderUsername.ifBlank { senderId.take(8) }).trim().lowercase(),
+                    fullName = p.optString("fullName", msg.senderName.ifBlank { senderId.take(8) }),
+                    statusMessage = p.optString("statusMessage", "Online (Nostr)"),
+                    isOnline = p.optBoolean("isOnline", true),
+                    isFriend = cachedFriendIds.contains(senderId),
+                    photoBase64 = p.optString("photoBase64", "").ifBlank { null }
+                )
+                cachedRemoteUsers = cachedRemoteUsers.filterNot { it.id.equals(senderId, true) } + user
+                if (p.optBoolean("isOnline", true)) _connectedPeerIds.update { it + senderId } else _connectedPeerIds.update { it - senderId }
+                mergePeersAndFriends()
+            }
+            "friend_request" -> {
+                if (isFromSelf) return
+                val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                if (target.isNotEmpty() && target != myId) return
+                if (cachedFriendIds.contains(senderId)) return
+                val updated = (_friendRequests.value + senderId).distinct()
+                if (updated != _friendRequests.value) {
+                    _friendRequests.value = updated
+                    val me = _currentUser.value?.id ?: return
+                    saveFriendRequests(me, updated)
+                    com.sixcy.randooom.notif.ChatNotifications.showFriendRequestNotification(getApplication(), senderId)
+                }
+            }
+            "friend_accept" -> {
+                if (isFromSelf) return
+                val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                if (target.isNotEmpty() && target != myId) return
+                val me = _currentUser.value?.id ?: return
+                if (!cachedFriendIds.contains(senderId)) {
+                    cachedFriendIds = cachedFriendIds + senderId
+                    saveFriendsCache(me, cachedFriendIds)
+                    mergePeersAndFriends()
+                }
+                _friendRequests.update { it - senderId }
+                saveFriendRequests(me, _friendRequests.value)
+                connectToPeer(senderId)
+            }
+            "friend_reject" -> {
+                if (isFromSelf) return
+                val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                if (target.isNotEmpty() && target != myId) return
+            }
+            "group_sync" -> {
+                if (isFromSelf) return
+                val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                if (target.isNotEmpty() && target != myId) return
+                val p = runCatching { JSONObject(msg.content) }.getOrNull() ?: return
+                val g = ChatGroup.fromMap(mapOf(
+                    "id" to p.optString("groupId", msg.groupId ?: ""),
+                    "name" to p.optString("name", "Grup"),
+                    "memberIds" to (0 until (p.optJSONArray("memberIds")?.length() ?: 0)).map { i -> p.optJSONArray("memberIds")!!.optString(i) },
+                    "adminIds" to (0 until (p.optJSONArray("adminIds")?.length() ?: 0)).map { i -> p.optJSONArray("adminIds")!!.optString(i) },
+                    "createdBy" to p.optString("createdBy", senderId),
+                    "createdAt" to p.optLong("createdAt", System.currentTimeMillis())
+                )) ?: return
+                if (g.memberIds.contains(myId)) {
+                    _chatGroups.update { list -> val exists = list.any { it.id == g.id }; if (exists) list.map { if (it.id == g.id) g else it } else list + g }
+                    saveChatGroups()
+                }
+            }
+            "group_leave" -> {
+                if (isFromSelf) return
+                val gid = msg.groupId ?: return
+                val group = _chatGroups.value.firstOrNull { it.id == gid } ?: return
+                val updated = group.copy(memberIds = group.memberIds.filter { it != senderId }, adminIds = group.effectiveAdminIds().filter { it != senderId })
+                _chatGroups.update { list -> list.map { if (it.id == gid) updated else it } }
+                saveChatGroups()
+            }
+            "group_delete" -> {
+                if (isFromSelf) return
+                val gid = msg.groupId ?: return
+                _chatGroups.update { list -> list.filterNot { it.id == gid } }
+                saveChatGroups()
+                _groupChatMessages.update { it - gid }
+                saveGroupChatHistory()
+            }
             "call_offer" -> {
                 if (isFromSelf) return
                 val payload = runCatching { JSONObject(msg.content) }.getOrNull()
@@ -2165,8 +1771,13 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 if (isFromSelf) {
                     return
                 }
+                if (msg.type == "image" || msg.type == "video") {
+                    runCatching { MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, msg.type, msg.content) }
+                }
                 val gid = msg.groupId
-                val isGroupMsg = msg.targetId.isNullOrEmpty() && (msg.type == "group" || msg.type == "image" || msg.type == "video" || msg.type == "ping")
+                val isGlobalGroup = (gid.isNullOrEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID) && msg.targetId.isNullOrEmpty()
+                val isNamedGroup = !gid.isNullOrEmpty() && gid != PeerMessage.GLOBAL_GROUP_ID
+                val isGroupMsg = isGlobalGroup || isNamedGroup
                 if (isGroupMsg) {
                     if (gid.isNullOrEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID) {
                         val isNew = _groupMessages.value.none { it.id == msg.id }
@@ -2286,6 +1897,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         stopDirectoryListeners()
     }
 }
+
+
+
 
 
 

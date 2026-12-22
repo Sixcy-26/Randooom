@@ -1,8 +1,6 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
-    id("com.google.gms.google-services")
-    id("com.google.firebase.crashlytics")
 }
 
 android {
@@ -14,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = 12
-        versionName = "2.1.3"
+        versionName = "2.1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -74,17 +72,9 @@ dependencies {
     implementation(libs.stream.webrtc.android)
     implementation(libs.quartz.android)
 
-    // Firebase BoM & SDKs
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.analytics.ktx)
-    implementation(libs.firebase.auth.ktx)
-    implementation(libs.firebase.firestore.ktx)
-    implementation(libs.firebase.crashlytics.ktx)
-
-    // Credential Manager & Google Sign-In
+    // Credential Manager (save Nostr keys to Google Password Manager)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
-    implementation(libs.googleid)
 
     // EXIF orientation handling for profile photos
     implementation(libs.androidx.exifinterface)

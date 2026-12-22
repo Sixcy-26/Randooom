@@ -31,7 +31,7 @@ object ProfilePhotoHelper {
     private const val MAX_SOURCE_DIMENSION = 1440
     private const val PRIMARY_OUTPUT_SIZE = 320
     private const val FALLBACK_OUTPUT_SIZE = 256
-    private const val TARGET_MAX_RAW_BYTES = 36 * 1024 // ~48 KB Base64, safely under 80 KB Firestore rule cap
+    private const val TARGET_MAX_RAW_BYTES = 36 * 1024 // ~48 KB Base64, optimal for Nostr Kind 0 metadata payload
     private const val HARD_MAX_RAW_BYTES = 54 * 1024   // ~72 KB Base64
 
     // Cache decoded avatars so LazyColumn scrolling stays smooth without re-decoding

@@ -1,4 +1,4 @@
-package com.sixcy.randooom.peer
+﻿package com.sixcy.randooom.peer
 
 import org.json.JSONObject
 import java.util.UUID
@@ -20,7 +20,9 @@ data class PeerMessage(
     val replyToContent: String? = null,
     val reactions: Map<String, String> = emptyMap() // userId -> emoji
 ) {
-    fun toJson(): String {
+    fun toWireJson(secret: String = EncryptionHelper.DEFAULT_SECRET): String = toJson(secret)
+
+    fun toJson(secret: String = EncryptionHelper.DEFAULT_SECRET): String {
         val json = JSONObject()
         json.put("id", id)
         json.put("type", type)
@@ -33,13 +35,13 @@ data class PeerMessage(
         if (groupId != null) {
             json.put("groupId", groupId)
         }
-        json.put("content", EncryptionHelper.encrypt(content))
+        json.put("content", EncryptionHelper.encrypt(content, secret))
         json.put("timestamp", timestamp)
         json.put("msgStatus", msgStatus)
         json.put("isTyping", isTyping)
         if (replyToId != null) json.put("replyToId", replyToId)
         if (replyToName != null) json.put("replyToName", replyToName)
-        if (replyToContent != null) json.put("replyToContent", EncryptionHelper.encrypt(replyToContent))
+        if (replyToContent != null) json.put("replyToContent", EncryptionHelper.encrypt(replyToContent, secret))
         if (reactions.isNotEmpty()) {
             val r = JSONObject()
             reactions.forEach { (k, v) -> r.put(k, v) }
@@ -48,14 +50,14 @@ data class PeerMessage(
         return json.toString()
     }
 
-    fun toMap(): Map<String, Any?> {
+    fun toMap(secret: String = EncryptionHelper.DEFAULT_SECRET): Map<String, Any?> {
         val map = mutableMapOf<String, Any?>(
             "id" to id,
             "type" to type,
             "senderId" to senderId,
             "senderName" to senderName,
             "senderUsername" to senderUsername,
-            "content" to EncryptionHelper.encrypt(content),
+            "content" to EncryptionHelper.encrypt(content, secret),
             "timestamp" to timestamp,
             "msgStatus" to msgStatus,
             "isTyping" to isTyping
@@ -64,7 +66,7 @@ data class PeerMessage(
         if (groupId != null) map["groupId"] = groupId
         if (replyToId != null) map["replyToId"] = replyToId
         if (replyToName != null) map["replyToName"] = replyToName
-        if (replyToContent != null) map["replyToContent"] = EncryptionHelper.encrypt(replyToContent)
+        if (replyToContent != null) map["replyToContent"] = EncryptionHelper.encrypt(replyToContent, secret)
         if (reactions.isNotEmpty()) map["reactions"] = reactions
         return map
     }
@@ -78,7 +80,7 @@ data class PeerMessage(
                 .joinToString("__")
         }
 
-        fun fromMap(data: Map<String, Any?>, fallbackId: String = ""): PeerMessage {
+        fun fromMap(data: Map<String, Any?>, fallbackId: String = "", secret: String = EncryptionHelper.DEFAULT_SECRET): PeerMessage {
             val idValue = (data["id"] as? String)?.takeIf { it.isNotEmpty() }
                 ?: fallbackId.takeIf { it.isNotEmpty() }
                 ?: UUID.randomUUID().toString()
@@ -97,15 +99,26 @@ data class PeerMessage(
             val rawContent = data["content"] as? String ?: data["text"] as? String ?: ""
             val rawReplyContent = data["replyToContent"] as? String
 
+            val target = data["targetId"] as? String
+            val sender = data["senderId"] as? String ?: ""
+            val group = data["groupId"] as? String
+
+            val activeSecret = when {
+                secret != EncryptionHelper.DEFAULT_SECRET -> secret
+                !target.isNullOrBlank() && sender.isNotBlank() -> EncryptionHelper.secretForPeers(sender, target)
+                !group.isNullOrBlank() && group != GLOBAL_GROUP_ID -> EncryptionHelper.secretForGroup(group)
+                else -> EncryptionHelper.DEFAULT_SECRET
+            }
+
             return PeerMessage(
                 id = idValue,
                 type = data["type"] as? String ?: "group",
-                senderId = data["senderId"] as? String ?: "",
+                senderId = sender,
                 senderName = data["senderName"] as? String ?: "Unknown",
                 senderUsername = data["senderUsername"] as? String ?: "",
-                targetId = data["targetId"] as? String,
-                groupId = data["groupId"] as? String,
-                content = EncryptionHelper.decrypt(rawContent),
+                targetId = target,
+                groupId = group,
+                content = EncryptionHelper.decryptAuto(rawContent, activeSecret),
                 timestamp = when (val ts = data["timestamp"]) {
                     is Long -> ts
                     is Int -> ts.toLong()
@@ -117,12 +130,12 @@ data class PeerMessage(
                 isTyping = data["isTyping"] as? Boolean ?: false,
                 replyToId = data["replyToId"] as? String,
                 replyToName = data["replyToName"] as? String,
-                replyToContent = rawReplyContent?.let { EncryptionHelper.decrypt(it) },
+                replyToContent = rawReplyContent?.let { EncryptionHelper.decryptAuto(it, activeSecret) },
                 reactions = reactions
             )
         }
 
-        fun parseJson(jsonStr: String): PeerMessage? {
+        fun parseJson(jsonStr: String, secret: String = EncryptionHelper.DEFAULT_SECRET): PeerMessage? {
             return try {
                 val json = JSONObject(jsonStr)
                 val reactions = mutableMapOf<String, String>()
@@ -138,21 +151,32 @@ data class PeerMessage(
                 val rawContent = json.optString("content", json.optString("text", ""))
                 val rawReplyContent = if (json.has("replyToContent") && !json.isNull("replyToContent")) json.getString("replyToContent") else null
 
+                val target = if (json.has("targetId") && !json.isNull("targetId")) json.getString("targetId") else null
+                val sender = json.optString("senderId", "")
+                val group = if (json.has("groupId") && !json.isNull("groupId")) json.getString("groupId") else null
+
+                val activeSecret = when {
+                    secret != EncryptionHelper.DEFAULT_SECRET -> secret
+                    !target.isNullOrBlank() && sender.isNotBlank() -> EncryptionHelper.secretForPeers(sender, target)
+                    !group.isNullOrBlank() && group != GLOBAL_GROUP_ID -> EncryptionHelper.secretForGroup(group)
+                    else -> EncryptionHelper.DEFAULT_SECRET
+                }
+
                 PeerMessage(
                     id = json.optString("id", UUID.randomUUID().toString()),
                     type = json.optString("type", "group"),
-                    senderId = json.optString("senderId", ""),
+                    senderId = sender,
                     senderName = json.optString("senderName", "Unknown"),
                     senderUsername = json.optString("senderUsername", ""),
-                    targetId = if (json.has("targetId") && !json.isNull("targetId")) json.getString("targetId") else null,
-                    groupId = if (json.has("groupId") && !json.isNull("groupId")) json.getString("groupId") else null,
-                    content = EncryptionHelper.decrypt(rawContent),
+                    targetId = target,
+                    groupId = group,
+                    content = EncryptionHelper.decryptAuto(rawContent, activeSecret),
                     timestamp = json.optLong("timestamp", System.currentTimeMillis()),
                     msgStatus = json.optString("msgStatus", "sent"),
                     isTyping = json.optBoolean("isTyping", false),
                     replyToId = if (json.has("replyToId") && !json.isNull("replyToId")) json.getString("replyToId") else null,
                     replyToName = if (json.has("replyToName") && !json.isNull("replyToName")) json.getString("replyToName") else null,
-                    replyToContent = rawReplyContent?.let { EncryptionHelper.decrypt(it) },
+                    replyToContent = rawReplyContent?.let { EncryptionHelper.decryptAuto(it, activeSecret) },
                     reactions = reactions
                 )
             } catch (e: Exception) {

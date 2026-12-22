@@ -334,7 +334,7 @@ fun MainScreen(
                         }
                         if (currentUser != null) {
                             Text(
-                                text = "${currentUser.fullName} (@${currentUser.username})",
+                                text = currentUser.fullName,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AuroraColors.HeaderInk.copy(alpha = 0.8f)
                             )

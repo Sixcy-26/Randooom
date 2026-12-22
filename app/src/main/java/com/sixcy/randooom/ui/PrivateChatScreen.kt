@@ -327,17 +327,19 @@ fun PrivateChatScreen(
                                 fontSize = 16.sp,
                                 color = AuroraColors.HeaderInk
                             )
+                            val isOnlineNostr = friend.isOnline || isDirectP2pConnected
                             Text(
                                 text = when {
                                     isTyping -> "Sedang mengetik..."
-                                    isDirectP2pConnected -> "Online • @${friend.username} • \"${friend.statusMessage}\""
-                                    else -> "Offline • @${friend.username} • \"${friend.statusMessage}\""
+                                    isOnlineNostr -> "Online • \"${friend.statusMessage}\""
+                                    else -> "Offline • \"${friend.statusMessage}\""
                                 },
                                 fontSize = 10.sp,
                                 color = when {
                                     isTyping -> Color(0xFFFF9800)
-                                    isDirectP2pConnected -> Color(0xFF4CAF50)
-                                    else -> AuroraColors.HeaderInk.copy(alpha = 0.8f)
+                                    isDirectP2pConnected -> Color(0xFF4CAF50) // Hijau: Nostr + WebRTC
+                                    isOnlineNostr -> Color(0xFF2196F3)       // Biru: Online Nostr
+                                    else -> Color.Gray                       // Abu: Offline
                                 }
                             )
                         }
@@ -507,15 +509,12 @@ fun PrivateChatScreen(
                                         .combinedClickable(
                                             onClick = {
                                                 runCatching {
-                                                    val videoUri = if (msg.content.startsWith("data:video")) {
-                                                        val bytes = Base64.decode(msg.content.substringAfter(","), Base64.DEFAULT)
-                                                        val tmpFile = File(context.cacheDir, "vid_${msg.id}.mp4")
-                                                        tmpFile.writeBytes(bytes)
-                                                        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tmpFile)
+                                                    val localUri = com.sixcy.randooom.peer.MediaStorageHelper.getOrSaveLocalMediaUri(context, msg.id, "video", msg.content)
+                                                    if (localUri != null) {
+                                                        playingVideoUri = localUri
                                                     } else {
-                                                        Uri.parse(msg.content)
+                                                        Toast.makeText(context, "Tidak dapat memutar video.", Toast.LENGTH_SHORT).show()
                                                     }
-                                                    playingVideoUri = videoUri
                                                 }.onFailure {
                                                     Toast.makeText(context, "Tidak dapat memutar video.", Toast.LENGTH_SHORT).show()
                                                 }
@@ -524,7 +523,7 @@ fun PrivateChatScreen(
                                         )
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
-                                        Text("ðŸ“¹ Video (ketuk untuk buka)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        Text("🎥 Video (ketuk untuk buka)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                         Text(
                                             text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
                                             fontSize = 10.sp,

@@ -119,12 +119,19 @@ fun FriendsScreen(
                                     Text("@${friend.username}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                     Text(last, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (isP2pConnected) Color(0xFF4CAF50) else Color.Gray))
+                                        val isOnlineNostr = friend.isOnline || isP2pConnected
+                                        val dotColor = when {
+                                            isP2pConnected -> Color(0xFF4CAF50)
+                                            isOnlineNostr -> Color(0xFF2196F3)
+                                            else -> Color.Gray
+                                        }
+                                        val statusText = if (isOnlineNostr) "Online" else "Offline"
+                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dotColor))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            if (isP2pConnected) "Online" else "Offline",
+                                            statusText,
                                             fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }

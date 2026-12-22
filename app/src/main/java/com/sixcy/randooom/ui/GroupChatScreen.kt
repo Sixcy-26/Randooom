@@ -514,7 +514,7 @@ fun GroupChatScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(6.dp)) {
                                         Text(
-                                            text = if (msg.senderUsername.isNotBlank()) "@${msg.senderUsername}" else msg.senderName,
+                                            text = msg.senderName.ifBlank { "Pengguna" },
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = AuroraColors.Cyan
@@ -548,13 +548,21 @@ fun GroupChatScreen(
                                     modifier = Modifier
                                         .widthIn(max = 260.dp)
                                         .clickable {
-                                            runCatching { playingVideoUri = Uri.parse(msg.content) }
-                                                .onFailure { Toast.makeText(context, "Video tidak bisa dibuka.", Toast.LENGTH_SHORT).show() }
+                                            runCatching {
+                                                val localUri = com.sixcy.randooom.peer.MediaStorageHelper.getOrSaveLocalMediaUri(context, msg.id, "video", msg.content)
+                                                if (localUri != null) {
+                                                    playingVideoUri = localUri
+                                                } else {
+                                                    Toast.makeText(context, "Video tidak bisa dibuka.", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }.onFailure {
+                                                Toast.makeText(context, "Video tidak bisa dibuka.", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp)) {
                                         Text(
-                                            text = if (msg.senderUsername.isNotBlank()) "@${msg.senderUsername}" else msg.senderName,
+                                            text = msg.senderName.ifBlank { "Pengguna" },
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = AuroraColors.Cyan

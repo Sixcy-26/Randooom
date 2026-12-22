@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.ui
+package com.sixcy.randooom.ui
 
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -20,9 +20,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -79,9 +85,13 @@ fun SettingsScreen(
     onExportBackup: () -> String,
     onRestoreBackup: (String) -> Boolean,
     onClearAllChats: () -> Unit = {},
+    onCreateEncryptedBackup: suspend (String) -> String = { "" },
+    onGetBackupFileName: () -> String = { "cadangan-akun-randooom.json" },
+    isCreatingBackup: Boolean = false,
     onRequestAppPermissions: () -> Unit = {},
     onUnblockUser: (String) -> Unit = {},
-    onCheckUpdate: (((Boolean, String, String, String) -> Unit) -> Unit)? = null
+    onCheckUpdate: (((Boolean, String, String, String) -> Unit) -> Unit)? = null,
+    onClearAllDataAndReset: () -> Unit = {}
 ) {
     var page by remember { mutableStateOf(SettingsPage.MAIN) }
     val backAction = {
@@ -104,7 +114,7 @@ fun SettingsScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
             when (page) {
                 SettingsPage.MAIN -> SettingsMainMenu(currentUser = currentUser, onOpen = { page = it })
-                SettingsPage.ACCOUNT -> AccountSettings(currentUser, blockedUsers, onUpdateFullName, onUpdateStatus, onUpdateProfilePhoto, onUnblockUser)
+                SettingsPage.ACCOUNT -> AccountSettings(currentUser, blockedUsers, onUpdateFullName, onUpdateStatus, onUpdateProfilePhoto, onUnblockUser, onCreateEncryptedBackup, onGetBackupFileName, isCreatingBackup, onClearAllDataAndReset)
                 SettingsPage.APPEARANCE -> AppearanceSettings(currentThemeMode, onThemeChange)
                 SettingsPage.CHATS -> ChatsSettings(onExportBackup, onRestoreBackup, onClearAllChats)
                 SettingsPage.NOTIFICATIONS -> NotificationSettings(friends = friends, chatGroups = chatGroups)
@@ -133,7 +143,6 @@ private fun SettingsMainMenu(currentUser: PeerUser?, onOpen: (SettingsPage) -> U
             Column(modifier = Modifier.weight(1f)) {
                 Text(currentUser?.fullName ?: "Pengguna", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = AuroraColors.HeaderInk)
                 Text(currentUser?.statusMessage ?: "Available", fontSize = 13.sp, color = AuroraColors.HeaderInk.copy(alpha = 0.8f), maxLines = 1)
-                Text("@${currentUser?.username ?: "-"}", fontSize = 12.sp, color = AuroraColors.HeaderInk.copy(alpha = 0.7f))
             }
         }
     }
@@ -169,7 +178,11 @@ private fun AccountSettings(
     onUpdateFullName: (String) -> Unit,
     onUpdateStatus: (String) -> Unit,
     onUpdateProfilePhoto: (String) -> Unit,
-    onUnblockUser: (String) -> Unit
+    onUnblockUser: (String) -> Unit,
+    onCreateEncryptedBackup: suspend (String) -> String = { "" },
+    onGetBackupFileName: () -> String = { "cadangan-akun-randooom.json" },
+    isCreatingBackup: Boolean = false,
+    onClearAllDataAndReset: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var fullNameInput by remember { mutableStateOf(currentUser?.fullName ?: "") }
@@ -237,6 +250,222 @@ private fun AccountSettings(
         if (savedMessage.isNotBlank()) InfoText(savedMessage)
         if (photoMessage.isNotBlank()) InfoText(photoMessage)
     }
+
+    Spacer(modifier = Modifier.height(14.dp))
+    SectionHeader("Keamanan Akun")
+    AccountSecuritySection(
+        onCreateEncryptedBackup = onCreateEncryptedBackup,
+        isCreatingBackup = isCreatingBackup
+    )
+
+    Spacer(modifier = Modifier.height(14.dp))
+    SectionHeader("Cadangan Akun")
+    AccountBackupSection(
+        onCreateEncryptedBackup = onCreateEncryptedBackup,
+        onGetBackupFileName = onGetBackupFileName,
+        isCreatingBackup = isCreatingBackup
+    )
+
+    Spacer(modifier = Modifier.height(14.dp))
+    SectionHeader("Zona Berbahaya")
+    SettingsGroup {
+        var showResetDialog by remember { mutableStateOf(false) }
+        SettingsActionRow(Icons.Default.DeleteForever, "Hapus & Bersihkan Semua Data Nostr", "Hapus akun, kunci, dan seluruh data dari perangkat", tint = Color(0xFFE53935)) {
+            showResetDialog = true
+        }
+        if (showResetDialog) {
+            AlertDialog(
+                onDismissRequest = { showResetDialog = false },
+                containerColor = Color(0xFF13183B),
+                titleContentColor = Color.White,
+                textContentColor = Color.White,
+                title = { Text("Hapus & Bersihkan Semua Data Nostr", fontWeight = FontWeight.Bold) },
+                text = { Text("Tindakan ini akan menghapus total kunci akun Nostr, riwayat chat, dan seluruh data dari perangkat ini. Tindakan ini tidak dapat dibatalkan.") },
+                confirmButton = {
+                    Button(onClick = {
+                        showResetDialog = false
+                        onClearAllDataAndReset()
+                    }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))) {
+                        Text("Hapus Total")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showResetDialog = false }) { Text("Batal", color = Color.White) }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountSecuritySection(
+    onCreateEncryptedBackup: suspend (String) -> String,
+    isCreatingBackup: Boolean
+) {
+    val scope = rememberCoroutineScope()
+    var showPasswordDialog by remember { mutableStateOf(false) }
+    var newPass by remember { mutableStateOf("") }
+    var newPass2 by remember { mutableStateOf("") }
+    var showPassVis by remember { mutableStateOf(false) }
+    var passMessage by remember { mutableStateOf("") }
+
+    SettingsGroup {
+        SettingsActionRow(Icons.Default.Lock, "Buat / Ubah Password Akun", "Amankan akun dan siapkan file cadangan dengan password") {
+            newPass = ""
+            newPass2 = ""
+            passMessage = ""
+            showPasswordDialog = true
+        }
+        if (passMessage.isNotBlank()) InfoText(passMessage)
+    }
+
+    if (showPasswordDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isCreatingBackup) showPasswordDialog = false },
+            containerColor = Color(0xFF13183B),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("Buat Password Akun Baru", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text("Masukkan password baru (minimal 8 karakter kombinasi huruf dan angka) untuk mengamankan akunmu.", fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = newPass,
+                        onValueChange = { newPass = it },
+                        label = { Text("Password Baru") },
+                        singleLine = true,
+                        visualTransformation = if (showPassVis) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = { IconButton(onClick = { showPassVis = !showPassVis }) { Icon(if (showPassVis) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null) } },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = newPass2,
+                        onValueChange = { newPass2 = it },
+                        label = { Text("Ulangi Password Baru") },
+                        singleLine = true,
+                        visualTransformation = if (showPassVis) VisualTransformation.None else PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (passMessage.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(passMessage, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        when {
+                            newPass.length < 8 -> passMessage = "Password minimal 8 karakter."
+                            !newPass.any { it.isLetter() } || !newPass.any { it.isDigit() } -> passMessage = "Password harus mengandung huruf dan angka."
+                            newPass != newPass2 -> passMessage = "Password tidak sama."
+                            else -> {
+                                scope.launch {
+                                    val res = runCatching { withContext(Dispatchers.Default) { onCreateEncryptedBackup(newPass) } }
+                                    res.onSuccess {
+                                        passMessage = "✓ Password akun berhasil dibuat dan diamankan!"
+                                        kotlinx.coroutines.delay(1200)
+                                        showPasswordDialog = false
+                                    }.onFailure { e ->
+                                        passMessage = e.message ?: "Gagal membuat password."
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isCreatingBackup
+                ) {
+                    Text(if (isCreatingBackup) "Memproses..." else "Simpan Password")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasswordDialog = false }, enabled = !isCreatingBackup) {
+                    Text("Batal", color = Color.White)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AccountBackupSection(
+    onCreateEncryptedBackup: suspend (String) -> String,
+    onGetBackupFileName: () -> String,
+    isCreatingBackup: Boolean
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var password by remember { mutableStateOf("") }
+    var password2 by remember { mutableStateOf("") }
+    var showPass by remember { mutableStateOf(false) }
+    var showDialog by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var pendingJson by remember { mutableStateOf<String?>(null) }
+
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+        val payload = pendingJson
+        pendingJson = null
+        if (uri == null || payload.isNullOrBlank()) {
+            status = "Penyimpanan file dibatalkan."; password = ""; password2 = ""; return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(payload.toByteArray(Charsets.UTF_8)); it.flush() } ?: error("fail")
+                }.isSuccess
+            }
+            status = if (ok) "File cadangan akun berhasil disimpan." else "Gagal menyimpan file cadangan."
+            password = ""; password2 = ""
+        }
+    }
+
+    SettingsGroup {
+        SettingsActionRow(Icons.Default.Backup, "Simpan file cadangan akun", if (isCreatingBackup) "Menyiapkan cadangan..." else "Simpan file cadangan terenkripsi ke penyimpanan / Google Drive") {
+            showDialog = true; status = null
+        }
+        if (status != null) InfoText(status!!)
+    }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isCreatingBackup) { showDialog = false; password = ""; password2 = "" } },
+            title = { Text("Simpan Cadangan Akun", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text("Masukkan password akun untuk mengunci file cadangan. Gunakan minimal 8 karakter kombinasi huruf dan angka.", fontSize = 13.sp, color = AuroraColors.Muted)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Password Akun") }, singleLine = true, visualTransformation = if (showPass) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(), trailingIcon = { IconButton(onClick = { showPass = !showPass }) { Icon(if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null) } }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = password2, onValueChange = { password2 = it }, label = { Text("Ulangi Password") }, singleLine = true, visualTransformation = if (showPass) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(enabled = !isCreatingBackup, onClick = {
+                    when {
+                        password.length < 8 -> { status = "Password minimal 8 karakter." }
+                        !password.any { it.isLetter() } || !password.any { it.isDigit() } -> { status = "Password harus mengandung kombinasi huruf dan angka." }
+                        password != password2 -> { status = "Password tidak sama." }
+                        else -> {
+                            scope.launch {
+                                val result = runCatching { withContext(Dispatchers.Default) { onCreateEncryptedBackup(password) } }
+                                result.onSuccess { json ->
+                                    pendingJson = json
+                                    showDialog = false
+                                    saveLauncher.launch(onGetBackupFileName())
+                                }.onFailure { e ->
+                                    status = e.message ?: "Gagal membuat cadangan."
+                                }
+                            }
+                        }
+                    }
+                }) { Text(if (isCreatingBackup) "Memproses..." else "Lanjut Simpan") }
+            },
+            dismissButton = { TextButton(enabled = !isCreatingBackup, onClick = { showDialog = false; password = ""; password2 = "" }) { Text("Batal") } }
+        )
+    }
 }
 
 @Composable
@@ -286,10 +515,30 @@ private fun ThemePreview(mode: AppThemeMode) {
 @Composable
 private fun ChatsSettings(onExportBackup: () -> String, onRestoreBackup: (String) -> Boolean, onClearAllChats: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var backupMessage by remember { mutableStateOf("") }
     var isExporting by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var pendingBackupJson by remember { mutableStateOf<String?>(null) }
+
+    val saveBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+        onResult = { uri: Uri? ->
+            val json = pendingBackupJson
+            pendingBackupJson = null
+            if (uri == null || json.isNullOrBlank()) { isExporting = false; backupMessage = "Penyimpanan backup dibatalkan."; return@rememberLauncherForActivityResult }
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(json.toByteArray(Charsets.UTF_8)); it.flush() } ?: error("fail")
+                    }.isSuccess
+                }
+                isExporting = false
+                backupMessage = if (ok) "✓ Backup chat berhasil disimpan." else "Gagal menyimpan backup."
+            }
+        }
+    )
 
     val restoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -297,11 +546,27 @@ private fun ChatsSettings(onExportBackup: () -> String, onRestoreBackup: (String
             if (uri == null) return@rememberLauncherForActivityResult
             isRestoring = true
             backupMessage = ""
-            try {
-                val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
-                val ok = onRestoreBackup(json)
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(4096)
+                            var total = 0
+                            while (true) {
+                                val n = input.read(buf); if (n <= 0) break; total += n
+                                if (total > 5_000_000) error("File backup terlalu besar.")
+                                out.write(buf, 0, n)
+                            }
+                            out.toByteArray()
+                        } ?: ByteArray(0)
+                        String(bytes, Charsets.UTF_8)
+                    }
+                }
+                val ok = result.mapCatching { onRestoreBackup(it) }.getOrDefault(false)
                 backupMessage = if (ok) "✓ Backup chat berhasil dipulihkan." else "Gagal memulihkan backup. Pastikan file valid."
-            } catch (e: Exception) { backupMessage = "Error: ${e.message}" } finally { isRestoring = false }
+                isRestoring = false
+            }
         }
     )
 
@@ -309,17 +574,15 @@ private fun ChatsSettings(onExportBackup: () -> String, onRestoreBackup: (String
     SettingsGroup {
         SettingsActionRow(Icons.Default.Backup, "Backup chat", "Simpan riwayat chat ke file") {
             isExporting = true; backupMessage = ""
-            try {
+            runCatching {
                 val json = onExportBackup()
+                pendingBackupJson = json
                 val fileName = "randooom_backup_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())}.json"
-                val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-                val file = java.io.File(downloadsDir, fileName)
-                file.writeText(json)
-                backupMessage = "✓ Backup disimpan: ${file.absolutePath}"
-            } catch (e: Exception) { backupMessage = "Gagal backup: ${e.message}" } finally { isExporting = false }
+                saveBackupLauncher.launch(fileName)
+            }.onFailure { backupMessage = "Gagal menyimpan backup."; isExporting = false }
         }
         SettingsDivider()
-        SettingsActionRow(Icons.Default.Restore, "Pulihkan backup", if (isRestoring) "Memulihkan..." else "Pilih file backup JSON") { restoreLauncher.launch(arrayOf("application/json", "*/*")) }
+        SettingsActionRow(Icons.Default.Restore, "Pulihkan backup", if (isRestoring) "Memulihkan..." else "Pilih file backup JSON") { restoreLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream", "*/*")) }
         SettingsDivider()
         SettingsActionRow(Icons.Default.DeleteSweep, "Bersihkan semua chat", "Hapus riwayat privat, grup, dan global", tint = AuroraColors.Red) { showClearDialog = true }
         if (backupMessage.isNotBlank()) InfoText(backupMessage)

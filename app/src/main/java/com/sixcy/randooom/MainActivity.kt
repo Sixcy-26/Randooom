@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom
+package com.sixcy.randooom
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -57,21 +57,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
-import androidx.credentials.ClearCredentialStateRequest
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
-import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.sixcy.randooom.notif.ChatNotifications
 import com.sixcy.randooom.notif.RandooomKeepAliveService
 import com.sixcy.randooom.peer.CallUiState
@@ -81,8 +72,8 @@ import com.sixcy.randooom.ui.AppThemeMode
 import com.sixcy.randooom.ui.AuroraBackground
 import com.sixcy.randooom.ui.AuroraColors
 import com.sixcy.randooom.ui.AuthScreen
-import com.sixcy.randooom.ui.GoogleUsernameDialog
 import com.sixcy.randooom.ui.GroupChatScreen
+import com.sixcy.randooom.ui.LegacyResetScreen
 import com.sixcy.randooom.ui.MainScreen
 import com.sixcy.randooom.ui.PrivateChatScreen
 import com.sixcy.randooom.ui.RandooomAppTheme
@@ -177,7 +168,7 @@ class MainActivity : AppCompatActivity() {
                         val navController = rememberNavController()
 
                         val currentUser by viewModel.currentUser.collectAsState()
-                        val groupMessages by viewModel.groupMessages.collectAsState()
+                        val groupMessages by viewModel.filteredGroupMessages.collectAsState()
                         val chatGroups by viewModel.chatGroups.collectAsState()
                         val groupChatMessages by viewModel.groupChatMessages.collectAsState()
                         val peers by viewModel.peers.collectAsState()
@@ -202,49 +193,7 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
 
-                        var showGoogleUsernameDialog by remember { mutableStateOf(false) }
-                        var pendingGoogleUid by remember { mutableStateOf("") }
-                        var pendingGoogleFullName by remember { mutableStateOf("") }
-                        var pendingGoogleSuggestedUsername by remember { mutableStateOf("") }
-                        var googleUsernameError by remember { mutableStateOf("") }
-                        var isSavingGoogleUsername by remember { mutableStateOf(false) }
-
-                        if (showGoogleUsernameDialog) {
-                            GoogleUsernameDialog(
-                                initialUsername = pendingGoogleSuggestedUsername,
-                                isSaving = isSavingGoogleUsername,
-                                error = googleUsernameError,
-                                onClearError = { googleUsernameError = "" },
-                                onValidateUsername = { username ->
-                                    viewModel.isUsernameAvailable(username)
-                                },
-                                onConfirm = { chosenUsername ->
-                                    isSavingGoogleUsername = true
-                                    googleUsernameError = ""
-                                    viewModel.createGoogleUserProfile(
-                                        uid = pendingGoogleUid,
-                                        fullName = pendingGoogleFullName,
-                                        candidate = chosenUsername
-                                    ) { success, err ->
-                                        isSavingGoogleUsername = false
-                                        if (success) {
-                                            showGoogleUsernameDialog = false
-                                            navController.navigate("main") {
-                                                popUpTo("auth") { inclusive = true }
-                                            }
-                                        } else {
-                                            googleUsernameError = err
-                                                ?: "Gagal menyimpan username. Silakan coba lagi."
-                                        }
-                                    }
-                                },
-                                onCancel = {
-                                    showGoogleUsernameDialog = false
-                                    googleUsernameError = ""
-                                    viewModel.abortGoogleSignIn()
-                                }
-                            )
-                        }
+                        // Google Sign-In removed (Nostr identity)
 
                         var updateReady by remember { mutableStateOf(false) }
                         if (!updateReady) {
@@ -262,55 +211,58 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
 
+                        val isLegacyFirebaseAccount by viewModel.isLegacyFirebaseAccount.collectAsState()
+
                         NavHost(
                             navController = navController,
-                            startDestination = if (currentUser == null) "auth" else "main"
+                            startDestination = if (isLegacyFirebaseAccount) "legacy_reset" else if (currentUser == null) "auth" else "main"
                         ) {
+                            composable("legacy_reset") {
+                                LegacyResetScreen(
+                                    onClearDataAndReset = { onDone ->
+                                        viewModel.clearAllApplicationDataAndReset {
+                                            onDone()
+                                            navController.navigate("auth") {
+                                                popUpTo(0) { inclusive = true }
+                                            }
+                                        }
+                                    }
+                                )
+                            }
                             composable("auth") {
+                                val isCreatingBackup by viewModel.isCreatingBackup.collectAsState()
+                                val isRestoringBackup by viewModel.isRestoringBackup.collectAsState()
                                 AuthScreen(
                                     onValidateUsername = { username ->
                                         viewModel.isUsernameAvailable(username)
                                     },
-                                    onLogin = { email, password, onResult ->
-                                        viewModel.loginUser(email, password) { success, error ->
-                                            if (success) {
-                                                navController.navigate("main") {
-                                                    popUpTo("auth") { inclusive = true }
-                                                }
-                                            }
+                                    onGetNostrKeys = {
+                                        viewModel.getNostrPublicKey() to viewModel.getNostrSecretKey()
+                                    },
+                                    onCreateEncryptedBackup = { password ->
+                                        viewModel.createEncryptedNsecBackup(password)
+                                    },
+                                    onGetBackupFileName = { viewModel.getBackupFileName() },
+                                    onParseBackupPreview = { viewModel.parseBackupPreview(it) },
+                                    onRestoreFromBackup = { payload, password, fullName, username, onResult ->
+                                        viewModel.restoreFromEncryptedNsec(payload, password, fullName, username, onResult)
+                                    },
+                                    onRestoreFromPasswordManager = { onResult ->
+                                        restoreNostrKeysFromPasswordManager(onResult)
+                                    },
+                                    onSaveToPasswordManager = { npub, encrypted, onResult ->
+                                        saveNostrKeysToPasswordManager(npub, encrypted, onResult)
+                                    },
+                                    onContinue = { fullName, username, onResult ->
+                                        viewModel.createOrLoginProfile(fullName, username) { success, error ->
                                             onResult(success, error)
                                         }
                                     },
-                                    onResetPassword = { email, onResult ->
-                                        viewModel.sendPasswordReset(email, onResult)
-                                    },
-                                    onGoogleSignIn = { onResult ->
-                                        googleUsernameError = ""
-                                        launchGoogleSignIn { success, needsUsername, uid, fullName, suggestionOrError ->
-                                            if (success && !needsUsername) {
-                                                navController.navigate("main") {
-                                                    popUpTo("auth") { inclusive = true }
-                                                }
-                                                onResult(true, null)
-                                            } else if (success && uid != null && fullName != null) {
-                                                pendingGoogleUid = uid
-                                                pendingGoogleFullName = fullName
-                                                pendingGoogleSuggestedUsername = suggestionOrError ?: ""
-                                                showGoogleUsernameDialog = true
-                                                onResult(true, null)
-                                            } else {
-                                                onResult(false, suggestionOrError ?: "Gagal login Google.")
-                                            }
-                                        }
-                                    },
-                                    onRegisterSuccess = { fullName, username, email, password, onResult ->
-                                        viewModel.registerUser(fullName, username, email, password) { success, error ->
-                                            if (success) {
-                                                navController.navigate("main") {
-                                                    popUpTo("auth") { inclusive = true }
-                                                }
-                                            }
-                                            onResult(success, error)
+                                    isCreatingBackup = isCreatingBackup,
+                                    isRestoringBackup = isRestoringBackup,
+                                    onDone = {
+                                        navController.navigate("main") {
+                                            popUpTo("auth") { inclusive = true }
                                         }
                                     }
                                 )
@@ -375,7 +327,6 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     onLogout = {
                                         viewModel.logoutUser()
-                                        clearGoogleCredentialState()
                                         navController.navigate("auth") {
                                             popUpTo("main") { inclusive = true }
                                         }
@@ -457,6 +408,7 @@ class MainActivity : AppCompatActivity() {
                             composable("settings") {
                                 val blockedUsers = peers.filter { blockedUserIds.contains(it.id) } +
                                     blockedUserIds.filter { id -> peers.none { it.id == id } }.map { id -> com.sixcy.randooom.peer.PeerUser(id = id, username = id, fullName = id) }
+                                val isCreatingBackup by viewModel.isCreatingBackup.collectAsState()
                                 SettingsScreen(
                                     currentUser = currentUser,
                                     currentThemeMode = currentThemeMode,
@@ -486,12 +438,24 @@ class MainActivity : AppCompatActivity() {
                                     onClearAllChats = {
                                         viewModel.clearAllChats()
                                     },
+                                    onCreateEncryptedBackup = { password ->
+                                        viewModel.createEncryptedNsecBackup(password)
+                                    },
+                                    onGetBackupFileName = { viewModel.getBackupFileName() },
+                                    isCreatingBackup = isCreatingBackup,
                                     onRequestAppPermissions = {
                                         requestAppPermissions()
                                     },
                                     onUnblockUser = { userId -> viewModel.unblockUser(userId) },
                                     onCheckUpdate = { callback ->
                                         viewModel.checkGitHubUpdate(callback)
+                                    },
+                                    onClearAllDataAndReset = {
+                                        viewModel.clearAllApplicationDataAndReset {
+                                            navController.navigate("auth") {
+                                                popUpTo(0) { inclusive = true }
+                                            }
+                                        }
                                     }
                                 )
                             }
@@ -650,64 +614,46 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun launchGoogleSignIn(onResult: (Boolean, Boolean, String?, String?, String?) -> Unit) {
-        val webClientId = getString(R.string.default_web_client_id)
-        val credentialManager = CredentialManager.create(this)
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(false)
-            .setServerClientId(webClientId)
-            .setAutoSelectEnabled(false)
-            .build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
-            .build()
-
+    private fun saveNostrKeysToPasswordManager(npub: String, nsec: String, onResult: (Boolean, String?) -> Unit) {
+        val credentialManager = androidx.credentials.CredentialManager.create(this)
+        val request = androidx.credentials.CreatePasswordRequest(id = npub, password = nsec)
         lifecycleScope.launch {
             try {
-                val result = credentialManager.getCredential(
-                    context = this@MainActivity,
-                    request = request
-                )
-                val credential = result.credential
-                if (credential is CustomCredential &&
-                    credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-                ) {
-                    val googleCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                    viewModel.signInWithGoogleIdToken(googleCredential.idToken, onResult)
+                credentialManager.createCredential(this@MainActivity, request)
+                onResult(true, null)
+            } catch (_: androidx.credentials.exceptions.CreateCredentialCancellationException) {
+                onResult(false, "Penyimpanan dibatalkan.")
+            } catch (e: Exception) {
+                Log.w("CredMan", "Save nostr keys failed: ${e.message}", e)
+                onResult(false, e.message ?: "Gagal menyimpan ke Google Password Manager.")
+            }
+        }
+    }
+
+    private fun restoreNostrKeysFromPasswordManager(onResult: (String?, String?, String?) -> Unit) {
+        val credentialManager = androidx.credentials.CredentialManager.create(this)
+        val request = androidx.credentials.GetCredentialRequest(
+            listOf(androidx.credentials.GetPasswordOption())
+        )
+        lifecycleScope.launch {
+            try {
+                val result = credentialManager.getCredential(this@MainActivity, request)
+                val cred = result.credential
+                if (cred is androidx.credentials.PasswordCredential) {
+                    onResult(cred.id, cred.password, null)
                 } else {
-                    onResult(false, false, null, null, "Kredensial Google tidak valid.")
+                    onResult(null, null, "Kredensial tidak dikenali.")
                 }
-            } catch (_: GetCredentialCancellationException) {
-                onResult(false, false, null, null, null)
-            } catch (_: NoCredentialException) {
-                onResult(
-                    false,
-                    false,
-                    null,
-                    null,
-                    "Tidak ada akun Google tersedia di perangkat ini. Tambahkan akun Google di Pengaturan atau gunakan Email/Password."
-                )
-            } catch (e: GetCredentialException) {
-                Log.e("GoogleSignIn", "Credential error: ${e.message}", e)
-                onResult(false, false, null, null, "Gagal login Google: ${e.message ?: e.type}")
+            } catch (_: androidx.credentials.exceptions.GetCredentialCancellationException) {
+                onResult(null, null, "Dibatalkan.")
+            } catch (e: androidx.credentials.exceptions.NoCredentialException) {
+                onResult(null, null, "Tidak ada kode cadangan tersimpan di Google Password Manager.")
             } catch (e: Exception) {
-                Log.e("GoogleSignIn", "Unexpected error: ${e.message}", e)
-                onResult(false, false, null, null, "Gagal login Google: ${e.message ?: "kesalahan tidak diketahui"}")
+                Log.w("CredMan", "Restore nostr keys failed: ${e.message}", e)
+                onResult(null, null, e.message ?: "Gagal mengambil dari Google Password Manager.")
             }
         }
     }
-
-    private fun clearGoogleCredentialState() {
-        val credentialManager = CredentialManager.create(this)
-        lifecycleScope.launch {
-            try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
-                Log.w("GoogleSignIn", "Failed to clear credential state: ${e.message}")
-            }
-        }
-    }
-
     private fun isBiometricLockEnabled(): Boolean {
         val prefs = getSharedPreferences("randooom_prefs", MODE_PRIVATE)
         return prefs.getBoolean("biometric_lock_enabled", false)

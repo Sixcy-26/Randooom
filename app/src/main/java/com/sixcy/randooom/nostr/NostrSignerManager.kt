@@ -1,44 +1,246 @@
 ﻿package com.sixcy.randooom.nostr
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
-import org.json.JSONArray
 import org.json.JSONObject
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 class NostrSignerManager(context: Context) {
-    private val prefs = context.getSharedPreferences("randooom_nostr_keys", Context.MODE_PRIVATE)
-    private val keyPair: KeyPair
-    private val signer: NostrSignerInternal
+    private val prefs = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    @Volatile
+    private var keyPair: KeyPair
+
+    @Volatile
+    private var signer: NostrSignerInternal
 
     init {
-        val existing = prefs.getString("priv_hex", null)
-        keyPair = if (!existing.isNullOrBlank()) {
-            val priv = existing.hexToByteArray()
-            // pubkey will be derived by secp256k1 inside KeyPair when possible; fallback to generated if invalid
-            runCatching { KeyPair(priv, ByteArray(0), true) }.getOrElse {
-                KeyPair().also { save(it) }
-            }
-        } else {
-            KeyPair().also { save(it) }
-        }
-        // Ensure we have a persisted usable key
-        if (prefs.getString("priv_hex", null).isNullOrBlank()) save(keyPair)
+        keyPair = loadOrCreate()
         signer = NostrSignerInternal(keyPair)
     }
 
-    private fun save(kp: KeyPair) {
-        val priv = kp.privKey ?: return
-        prefs.edit().putString("priv_hex", priv.toHexKey()).apply()
+    private fun loadOrCreate(): KeyPair {
+        val encPayload = prefs.getString(KEY_PRIV_ENC, null)
+        if (!encPayload.isNullOrBlank()) {
+            // Jika gagal dekripsi, JANGAN menimpa akun dengan kunci baru.
+            val privHex = decryptWithKeystore(encPayload)
+            return buildKeyPairOrThrow(privHex)
+        }
+
+        // Migrasi sekali jalan dari penyimpanan plaintext v2.1.4
+        val legacyHex = prefs.getString(KEY_PRIV_LEGACY, null)
+        if (!legacyHex.isNullOrBlank()) {
+            val kp = buildKeyPairOrThrow(legacyHex)
+            saveEncryptedAndRemoveLegacy(legacyHex.trim().lowercase())
+            return kp
+        }
+
+        val fresh = KeyPair()
+        val freshHex = fresh.privKey?.toHexKey()
+            ?: error("Gagal membuat kunci akun baru.")
+        check(saveEncrypted(freshHex)) { "Gagal menyimpan kunci akun ke perangkat." }
+        return fresh
+    }
+
+    private fun buildKeyPairOrThrow(hex: String): KeyPair {
+        val clean = hex.trim().lowercase()
+        require(isValidPrivateKeyHex(clean)) { "Format kunci privat tidak valid." }
+        val privBytes = clean.hexToByteArray()
+        // Jangan zero privBytes karena KeyPair menyimpan referensinya di memori
+        return KeyPair(privBytes, ByteArray(0), true)
+    }
+
+    private fun saveEncrypted(privHex: String): Boolean {
+        return prefs.edit()
+            .putString(KEY_PRIV_ENC, encryptWithKeystore(privHex))
+            .commit()
+    }
+
+    private fun saveEncryptedAndRemoveLegacy(privHex: String) {
+        val ok = prefs.edit()
+            .putString(KEY_PRIV_ENC, encryptWithKeystore(privHex))
+            .remove(KEY_PRIV_LEGACY)
+            .commit()
+        check(ok) { "Gagal memigrasikan kunci akun ke penyimpanan terenkripsi." }
+    }
+
+    fun importPrivateKeyHex(hex: String) {
+        val clean = hex.trim().lowercase()
+        val kp = buildKeyPairOrThrow(clean)
+        val newSigner = NostrSignerInternal(kp)
+        val ok = prefs.edit()
+            .putString(KEY_PRIV_ENC, encryptWithKeystore(clean))
+            .remove(KEY_PRIV_LEGACY)
+            .commit()
+        check(ok) { "Gagal menyimpan kunci akun yang diimpor." }
+        keyPair = kp
+        signer = newSigner
     }
 
     fun pubKeyHex(): String = signer.signerSync.pubKey
 
-    fun signAppMessage(contentJson: String, createdAtSec: Long = System.currentTimeMillis() / 1000L): JSONObject {
+    fun privKeyHex(): String? = keyPair.privKey?.toHexKey()
+
+    fun npub(): String = Nip19.npub(pubKeyHex())
+
+    fun nsec(): String? = privKeyHex()?.let { Nip19.nsec(it) }
+
+    fun signAppMessage(
+        contentJson: String,
+        createdAtSec: Long = System.currentTimeMillis() / 1000L
+    ): JSONObject {
         val tags = arrayOf(arrayOf("t", "randooom"))
-        val event = signer.signerSync.sign<com.vitorpamplona.quartz.nip01Core.core.Event>(createdAtSec, 1, tags, contentJson)
+        val event = signer.signerSync.sign<Event>(createdAtSec, 1, tags, contentJson)
         return JSONObject(event.toJson())
+    }
+
+    /** Nostr Kind 0: Profile Metadata Event */
+    fun signMetadataEvent(
+        name: String,
+        displayName: String,
+        about: String,
+        picture: String?,
+        createdAtSec: Long = System.currentTimeMillis() / 1000L
+    ): JSONObject {
+        val contentObj = JSONObject().apply {
+            put("name", name)
+            put("display_name", displayName)
+            put("about", about)
+            put("picture", picture ?: "")
+            put("nip05", "$name@randooom")
+        }
+        val tags = arrayOf(arrayOf("t", "randooom"))
+        val event = signer.signerSync.sign<Event>(createdAtSec, 0, tags, contentObj.toString())
+        return JSONObject(event.toJson())
+    }
+
+    /** Nostr Kind 3: Contact / Friends List Event */
+    fun signContactListEvent(
+        friendPubkeys: Set<String>,
+        createdAtSec: Long = System.currentTimeMillis() / 1000L
+    ): JSONObject {
+        val tagsList = friendPubkeys.map { arrayOf("p", it) } + listOf(arrayOf("t", "randooom"))
+        val tags = tagsList.toTypedArray()
+        val event = signer.signerSync.sign<Event>(createdAtSec, 3, tags, "")
+        return JSONObject(event.toJson())
+    }
+
+    /** Nostr Kind 40: Group Metadata Event */
+    fun signGroupEvent(
+        groupId: String,
+        groupJson: String,
+        memberPubkeys: List<String>,
+        createdAtSec: Long = System.currentTimeMillis() / 1000L
+    ): JSONObject {
+        val pTags = memberPubkeys.map { arrayOf("p", it) }
+        val tagsList = pTags + listOf(arrayOf("t", "randooom"), arrayOf("e", groupId))
+        val tags = tagsList.toTypedArray()
+        val event = signer.signerSync.sign<Event>(createdAtSec, 40, tags, groupJson)
+        return JSONObject(event.toJson())
+    }
+
+    /** Nostr NIP-09 Kind 5: Event Deletion Request */
+    fun signDeletionEvent(
+        eventIds: List<String>,
+        reason: String = "User requested deletion",
+        createdAtSec: Long = System.currentTimeMillis() / 1000L
+    ): JSONObject {
+        val eTags = eventIds.map { arrayOf("e", it) }
+        val tagsList = eTags + listOf(arrayOf("t", "randooom"))
+        val tags = tagsList.toTypedArray()
+        val event = signer.signerSync.sign<Event>(createdAtSec, 5, tags, reason)
+        return JSONObject(event.toJson())
+    }
+
+    /** Hapus kunci lokal saat logout dan siapkan kunci baru untuk sesi berikutnya. */
+    fun clearKeys(): Boolean {
+        val ok = prefs.edit()
+            .remove(KEY_PRIV_ENC)
+            .remove(KEY_PRIV_LEGACY)
+            .commit()
+        val fresh = KeyPair()
+        val freshHex = fresh.privKey?.toHexKey()
+        if (freshHex != null) saveEncrypted(freshHex)
+        keyPair = fresh
+        signer = NostrSignerInternal(fresh)
+        return ok
+    }
+
+    private fun getOrCreateMasterKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private fun encryptWithKeystore(plainHex: String): String {
+        val cipher = Cipher.getInstance(CIPHER_TRANSFORM)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateMasterKey())
+        val plainBytes = plainHex.toByteArray(Charsets.UTF_8)
+        return try {
+            val ct = cipher.doFinal(plainBytes)
+            val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
+            "$ivB64:$ctB64"
+        } finally {
+            plainBytes.fill(0)
+        }
+    }
+
+    private fun decryptWithKeystore(payload: String): String {
+        val parts = payload.split(":")
+        require(parts.size == 2) { "Format penyimpanan kunci lokal tidak valid." }
+        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+        val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+        require(iv.size == GCM_IV_LEN && ct.size >= GCM_TAG_LEN_BYTES) {
+            "Data penyimpanan kunci lokal rusak."
+        }
+        val cipher = Cipher.getInstance(CIPHER_TRANSFORM)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateMasterKey(), GCMParameterSpec(128, iv))
+        val plainBytes = cipher.doFinal(ct)
+        return try {
+            String(plainBytes, Charsets.UTF_8)
+        } finally {
+            plainBytes.fill(0)
+        }
+    }
+
+    private fun isValidPrivateKeyHex(hex: String): Boolean {
+        return HEX_64_REGEX.matches(hex) && hex.any { it != '0' }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "randooom_nostr_keys"
+        private const val KEY_PRIV_LEGACY = "priv_hex"
+        private const val KEY_PRIV_ENC = "priv_hex_enc_v1"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "randooom_nostr_master_key_v1"
+        private const val CIPHER_TRANSFORM = "AES/GCM/NoPadding"
+        private const val GCM_IV_LEN = 12
+        private const val GCM_TAG_LEN_BYTES = 16
+        private val HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
     }
 }

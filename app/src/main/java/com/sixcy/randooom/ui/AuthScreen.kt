@@ -1,8 +1,15 @@
 ﻿package com.sixcy.randooom.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -11,76 +18,146 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AlternateEmail
-import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sixcy.randooom.BuildConfig
 import com.sixcy.randooom.R
+import com.sixcy.randooom.nostr.NostrBackupFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class AuthPage { WELCOME, REGISTER, RESTORE, QUICK_SETUP }
 
 @Composable
 fun AuthScreen(
     onValidateUsername: (String) -> Boolean,
-    onLogin: (email: String, password: String, onResult: (Boolean, String?) -> Unit) -> Unit,
-    onResetPassword: (email: String, onResult: (Boolean, String) -> Unit) -> Unit,
-    onGoogleSignIn: (onResult: (Boolean, String?) -> Unit) -> Unit,
-    onRegisterSuccess: (
-        fullName: String,
-        username: String,
-        email: String,
-        password: String,
-        onResult: (Boolean, String?) -> Unit
-    ) -> Unit
+    onGetNostrKeys: () -> Pair<String, String> = { "" to "" },
+    onCreateEncryptedBackup: suspend (password: String) -> String = { "" },
+    onGetBackupFileName: () -> String = { "cadangan-akun-randooom.json" },
+    onParseBackupPreview: (String) -> Pair<String, String>? = { null },
+    onRestoreFromBackup: (payload: String, password: String, fullName: String, username: String, onResult: (Boolean, String?) -> Unit) -> Unit = { _, _, _, _, cb -> cb(false, "Tidak tersedia") },
+    onRestoreFromPasswordManager: (onResult: (id: String?, payload: String?, err: String?) -> Unit) -> Unit = { cb -> cb(null, null, null) },
+    onSaveToPasswordManager: (npub: String, nsec: String, onResult: (Boolean, String?) -> Unit) -> Unit = { _, _, cb -> cb(false, null) },
+    onContinue: (fullName: String, username: String, onResult: (Boolean, String?) -> Unit) -> Unit,
+    isCreatingBackup: Boolean = false,
+    isRestoringBackup: Boolean = false,
+    onDone: () -> Unit = {}
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Login, 1 = Register
-    var googleLoading by remember { mutableStateOf(false) }
-    var googleError by remember { mutableStateOf("") }
+    var page by rememberSaveable { mutableStateOf(AuthPage.WELCOME) }
+    var fullNameInput by rememberSaveable { mutableStateOf("") }
+    var backupPassword by remember { mutableStateOf("") }
+    var backupPassword2 by remember { mutableStateOf("") }
+    var showPass by remember { mutableStateOf(false) }
+    var errorMessage by rememberSaveable { mutableStateOf("") }
+    var isLoading by remember { mutableStateOf(false) }
+
+    var restorePayload by remember { mutableStateOf("") }
+    var restoreFileName by rememberSaveable { mutableStateOf<String?>(null) }
+    var restoreManualInput by remember { mutableStateOf("") }
+    var restorePreviewName by rememberSaveable { mutableStateOf<String?>(null) }
+    var restorePreviewId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isLightBg = AuroraColors.Bg0.luminance() > 0.5f
+    val busy = isLoading || isCreatingBackup || isRestoringBackup
+
+    val openDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) { errorMessage = "Pemilihan file dibatalkan."; return@rememberLauncherForActivityResult }
+        isLoading = true; errorMessage = ""
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = queryDisplayName(context, uri)
+                    val text = readTextBounded(context, uri, NostrBackupFile.MAX_FILE_BYTES)
+                    if (text.isBlank()) error("File kosong.")
+                    val preview = onParseBackupPreview(text) ?: error("File yang dipilih bukan cadangan akun yang valid.")
+                    Triple(fileName, text, preview)
+                }
+            }
+            isLoading = false
+            result.onSuccess { (name, text, preview) ->
+                restorePayload = text; restoreManualInput = ""; restoreFileName = name
+                restorePreviewName = preview.first.ifBlank { "Akun Randooom" }; restorePreviewId = preview.second; errorMessage = ""
+            }.onFailure { e -> errorMessage = e.message ?: "File belum bisa dibuka. Pastikan file cadangan benar." }
+        }
+    }
+
+    fun generateUniqueUsername(name: String): String {
+        val cleanName = name.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }.take(12)
+        val base = if (cleanName.length >= 3) cleanName else "user"
+        for (i in 0..10) {
+            val candidate = "${base}_${(100..999).random()}"
+            if (onValidateUsername(candidate)) return candidate
+        }
+        return "${base}_${System.currentTimeMillis().toString().takeLast(4)}"
+    }
+
+    fun applyManualPayload(raw: String) {
+        val clean = raw.trim(); restoreManualInput = clean
+        if (clean.isEmpty()) { restorePayload = ""; restorePreviewName = null; restorePreviewId = null; restoreFileName = null; errorMessage = ""; return }
+        if (clean.startsWith("npub1", ignoreCase = true)) { restorePayload = ""; restorePreviewName = null; restorePreviewId = null; errorMessage = "Kode ini ID publik. Gunakan File Cadangan atau Kode Cadangan Akun."; return }
+        val preview = onParseBackupPreview(clean)
+        if (preview != null) { restorePayload = clean; restoreFileName = null; restorePreviewName = preview.first.ifBlank { "Akun Randooom" }; restorePreviewId = preview.second; errorMessage = "" }
+        else { restorePayload = ""; restorePreviewName = null; restorePreviewId = null; errorMessage = "Format kode cadangan tidak dikenali." }
+    }
 
     AuroraBackground {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 24.dp),
+                .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Brand Header with Glowing Halo
+            // Header Logo & Title
             Box(
                 modifier = Modifier
-                    .size(96.dp)
-                    .shadow(
-                        elevation = 20.dp,
-                        shape = CircleShape,
-                        spotColor = AuroraColors.Violet,
-                        ambientColor = AuroraColors.Cyan
-                    )
+                    .size(80.dp)
+                    .shadow(16.dp, CircleShape, spotColor = AuroraColors.Violet, ambientColor = AuroraColors.Cyan)
                     .clip(CircleShape)
                     .background(AuroraGradients.Main)
                     .padding(3.dp),
@@ -90,121 +167,30 @@ fun AuthScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color(0xFF1E173B), Color(0xFF0D122B))
-                            )
-                        ),
+                        .background(Brush.verticalGradient(listOf(Color(0xFF0B1957), Color(0xFF070B1C)))),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.app_logo),
                         contentDescription = "Randooom Logo",
-                        modifier = Modifier.size(52.dp)
+                        modifier = Modifier.size(44.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Image(
                 painter = painterResource(id = R.drawable.app_header),
                 contentDescription = "Randooom",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .height(40.dp)
-                    .fillMaxWidth(0.8f)
+                    .height(36.dp)
+                    .fillMaxWidth(0.75f)
             )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = "Temukan Teman Randooom Kamu",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = AuroraColors.Cyan,
-                textAlign = TextAlign.Center
-            )
-
-            Text(
-                text = "Komunikasi P2P Bebas, Enkripsi & Tanpa Server Chat",
-                fontSize = 11.sp,
-                color = AuroraColors.Muted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 2.dp)
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // Segmented Glass Tab Bar (Masuk / Daftar)
-            Surface(
-                shape = CircleShape,
-                color = Color(0x3B0B102B),
-                border = BorderStroke(
-                    1.dp,
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            AuroraColors.Violet.copy(alpha = 0.4f),
-                            AuroraColors.Cyan.copy(alpha = 0.4f)
-                        )
-                    )
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(
-                                if (selectedTab == 0) AuroraGradients.Main else Brush.horizontalGradient(
-                                    listOf(Color.Transparent, Color.Transparent)
-                                )
-                            )
-                            .clickable { selectedTab = 0 },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Masuk (Login)",
-                            fontSize = 13.sp,
-                            fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selectedTab == 0) Color.White else AuroraColors.Muted
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(
-                                if (selectedTab == 1) AuroraGradients.Main else Brush.horizontalGradient(
-                                    listOf(Color.Transparent, Color.Transparent)
-                                )
-                            )
-                            .clickable { selectedTab = 1 },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Daftar Baru",
-                            fontSize = 13.sp,
-                            fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selectedTab == 1) Color.White else AuroraColors.Muted
-                        )
-                    }
-                }
-            }
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Main Form Card
             AuroraCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp)
@@ -215,653 +201,443 @@ fun AuthScreen(
                         .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    AnimatedVisibility(
-                        visible = selectedTab == 0,
-                        enter = fadeIn(),
-                        exit = fadeOut()
-                    ) {
-                        LoginContent(
-                            onLogin = onLogin,
-                            onResetPassword = onResetPassword,
-                            onSwitchToRegister = { selectedTab = 1 }
-                        )
-                    }
+                    AnimatedContent(targetState = page, label = "auth-page") { p ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            when (p) {
+                                AuthPage.WELCOME -> {
+                                    Text(
+                                        text = "Selamat Datang di Randooom!",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AuroraColors.Ink,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Chat bebas terenkripsi tanpa butuh nomor HP atau email.",
+                                        fontSize = 13.sp,
+                                        color = AuroraColors.Muted,
+                                        textAlign = TextAlign.Center
+                                    )
 
-                    AnimatedVisibility(
-                        visible = selectedTab == 1,
-                        enter = fadeIn(),
-                        exit = fadeOut()
-                    ) {
-                        RegisterScreenContent(
-                            onValidateUsername = onValidateUsername,
-                            onRegisterSuccess = onRegisterSuccess
-                        )
-                    }
+                                    Spacer(modifier = Modifier.height(20.dp))
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                                    // Option 1: Quick Start (1-Tap Entry for beginners)
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = Color(0xFF1E295A),
+                                        border = BorderStroke(1.dp, AuroraColors.Cyan),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = !busy) {
+                                                isLoading = true
+                                                val guestName = "Pengguna Baru"
+                                                val autoUser = generateUniqueUsername("pengguna")
+                                                onContinue(guestName, autoUser) { success, err ->
+                                                    isLoading = false
+                                                    if (success) onDone() else errorMessage = err ?: "Gagal masuk."
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.RocketLaunch,
+                                                contentDescription = null,
+                                                tint = AuroraColors.Cyan,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(14.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "⚡ Mulai Chat Langsung",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 15.sp,
+                                                    color = Color.White
+                                                )
+                                                Text(
+                                                    text = "1-Ketuk masuk tanpa daftar, nama bisa diubah kapan saja.",
+                                                    fontSize = 11.sp,
+                                                    color = Color.White.copy(alpha = 0.8f)
+                                                )
+                                            }
+                                        }
+                                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        HorizontalDivider(
-                            modifier = Modifier.weight(1f),
-                            color = AuroraColors.Line
-                        )
-                        Text(
-                            text = "  atau  ",
-                            fontSize = 12.sp,
-                            color = AuroraColors.Muted
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.weight(1f),
-                            color = AuroraColors.Line
-                        )
-                    }
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                                    // Option 2: Register with Name
+                                    OutlinedButton(
+                                        onClick = {
+                                            fullNameInput = ""
+                                            backupPassword = ""
+                                            backupPassword2 = ""
+                                            errorMessage = ""
+                                            page = AuthPage.REGISTER
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 50.dp),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Buat Akun Dengan Nama")
+                                    }
 
-                    // Google Sign-In Button
-                    Surface(
-                        onClick = {
-                            googleLoading = true
-                            googleError = ""
-                            onGoogleSignIn { success, err ->
-                                googleLoading = false
-                                if (!success && !err.isNullOrBlank()) {
-                                    googleError = err
+                                    Spacer(modifier = Modifier.height(10.dp))
+
+                                    // Option 3: Restore existing account
+                                    TextButton(
+                                        onClick = {
+                                            backupPassword = ""
+                                            errorMessage = ""
+                                            page = AuthPage.RESTORE
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Sudah Punya Akun? Masuk Kembali", fontSize = 13.sp)
+                                    }
+
+                                    if (errorMessage.isNotBlank()) ErrorText(errorMessage)
                                 }
-                            }
-                        },
-                        enabled = !googleLoading,
-                        shape = RoundedCornerShape(50),
-                        color = AuroraColors.Glass2,
-                        border = BorderStroke(1.dp, AuroraColors.Line),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (googleLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = AuroraColors.Cyan,
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Text(
-                                    text = "Lanjutkan dengan Google",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AuroraColors.Ink
-                                )
-                            }
-                        }
-                    }
 
-                    if (googleError.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = googleError,
-                            color = MaterialTheme.colorScheme.error,
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
+                                AuthPage.REGISTER -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
+                                            onClick = { page = AuthPage.WELCOME },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Kembali",
+                                                tint = AuroraColors.Ink
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Buat Akun Baru",
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AuroraColors.Ink
+                                        )
+                                    }
 
-            Spacer(modifier = Modifier.height(28.dp))
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-            // Footer Page Indicator Dots & Version
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(16.dp, 5.dp)
-                        .clip(CircleShape)
-                        .background(AuroraGradients.Main)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(AuroraColors.Faint)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(AuroraColors.Faint)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(AuroraColors.Faint)
-                )
-            }
+                                    OutlinedTextField(
+                                        value = fullNameInput,
+                                        onValueChange = {
+                                            fullNameInput = it.take(24)
+                                            if (errorMessage.isNotEmpty()) errorMessage = ""
+                                        },
+                                        label = { Text("Nama Kamu") },
+                                        placeholder = { Text("contoh: Budi Utomo") },
+                                        leadingIcon = { Icon(Icons.Default.Person, null, tint = AuroraColors.Cyan) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = fieldColors()
+                                    )
 
-            Spacer(modifier = Modifier.height(8.dp))
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-            Text(
-                text = "Versi 2.1.3 • Randooom P2P",
-                fontSize = 11.sp,
-                color = AuroraColors.Faint
-            )
+                                    OutlinedTextField(
+                                        value = backupPassword,
+                                        onValueChange = {
+                                            backupPassword = it
+                                            if (errorMessage.isNotEmpty()) errorMessage = ""
+                                        },
+                                        label = { Text("Password Akun") },
+                                        placeholder = { Text("Minimal 8 karakter") },
+                                        leadingIcon = { Icon(Icons.Default.Lock, null, tint = AuroraColors.Violet2) },
+                                        trailingIcon = {
+                                            IconButton(onClick = { showPass = !showPass }) {
+                                                Icon(
+                                                    imageVector = if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = null
+                                                )
+                                            }
+                                        },
+                                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = fieldColors(AuroraColors.Violet)
+                                    )
 
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-}
+                                    Spacer(modifier = Modifier.height(8.dp))
 
-@Composable
-private fun LoginContent(
-    onLogin: (email: String, password: String, onResult: (Boolean, String?) -> Unit) -> Unit,
-    onResetPassword: (email: String, onResult: (Boolean, String) -> Unit) -> Unit,
-    onSwitchToRegister: () -> Unit
-) {
-    var emailInput by remember { mutableStateOf("") }
-    var passwordInput by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf("") }
-    var infoMessage by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(false) }
-    val keyboardController = LocalSoftwareKeyboardController.current
+                                    InfoBox(
+                                        text = "💡 Password ini digunakan untuk mengunci akun kamu agar aman saat berpindah ke HP lain.",
+                                        isLightBg = isLightBg
+                                    )
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(
-            text = "Masuk ke Akun",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = AuroraColors.Ink
-        )
-        Text(
-            text = "Gunakan Email & Password untuk masuk lintas perangkat.",
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center,
-            color = AuroraColors.Muted,
-            modifier = Modifier.padding(top = 2.dp)
-        )
+                                    if (errorMessage.isNotBlank()) ErrorText(errorMessage)
 
-        Spacer(modifier = Modifier.height(20.dp))
+                                    Spacer(modifier = Modifier.height(18.dp))
 
-        OutlinedTextField(
-            value = emailInput,
-            onValueChange = {
-                emailInput = it
-                if (errorMessage.isNotEmpty()) errorMessage = ""
-                if (infoMessage.isNotEmpty()) infoMessage = ""
-            },
-            label = { Text("Email") },
-            placeholder = { Text("contoh@email.com") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Email,
-                    contentDescription = null,
-                    tint = AuroraColors.Cyan
-                )
-            },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Email,
-                imeAction = ImeAction.Next
-            ),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AuroraColors.Cyan,
-                unfocusedBorderColor = AuroraColors.Line,
-                focusedLabelColor = AuroraColors.Cyan
-            )
-        )
+                                    PrimaryButton(
+                                        text = if (busy) "Membuat Akun..." else "Buat Akun & Mulai Chat",
+                                        enabled = !busy,
+                                        showSpinner = busy
+                                    ) {
+                                        val name = fullNameInput.trim()
+                                        when {
+                                            name.isEmpty() -> errorMessage = "Masukkan nama tampilan kamu."
+                                            backupPassword.length < 8 -> errorMessage = "Password akun minimal 8 karakter."
+                                            else -> {
+                                                isLoading = true
+                                                errorMessage = ""
+                                                val autoUser = generateUniqueUsername(name)
+                                                onContinue(name, autoUser) { success, err ->
+                                                    if (success) {
+                                                        scope.launch {
+                                                            runCatching {
+                                                                onCreateEncryptedBackup(backupPassword)
+                                                            }
+                                                            isLoading = false
+                                                            onDone()
+                                                        }
+                                                    } else {
+                                                        isLoading = false
+                                                        errorMessage = err ?: "Gagal membuat akun."
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
 
-        Spacer(modifier = Modifier.height(12.dp))
+                                AuthPage.RESTORE -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
+                                            onClick = { page = AuthPage.WELCOME },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Kembali",
+                                                tint = AuroraColors.Ink
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Masuk Akun Lama",
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AuroraColors.Ink
+                                        )
+                                    }
 
-        OutlinedTextField(
-            value = passwordInput,
-            onValueChange = {
-                passwordInput = it
-                if (errorMessage.isNotEmpty()) errorMessage = ""
-            },
-            label = { Text("Password") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = AuroraColors.Violet2
-                )
-            },
-            trailingIcon = {
-                IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                    Icon(
-                        imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = if (passwordVisible) "Sembunyikan password" else "Tampilkan password",
-                        tint = AuroraColors.Muted
-                    )
-                }
-            },
-            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = { keyboardController?.hide() }
-            ),
-            singleLine = true,
-            isError = errorMessage.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AuroraColors.Violet,
-                unfocusedBorderColor = AuroraColors.Line,
-                focusedLabelColor = AuroraColors.Violet
-            )
-        )
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.CenterEnd
-        ) {
-            TextButton(
-                onClick = {
-                    val clean = emailInput.trim()
-                    if (clean.isEmpty()) {
-                        errorMessage = "Masukkan email untuk mereset password."
-                        return@TextButton
-                    }
-                    isLoading = true
-                    errorMessage = ""
-                    infoMessage = ""
-                    onResetPassword(clean) { success, msg ->
-                        isLoading = false
-                        if (success) {
-                            infoMessage = msg
-                        } else {
-                            errorMessage = msg
-                        }
-                    }
-                },
-                enabled = !isLoading
-            ) {
-                Text(
-                    text = "Lupa password?",
-                    fontSize = 12.sp,
-                    color = AuroraColors.Cyan
-                )
-            }
-        }
+                                    Text(
+                                        text = "Buka file cadangan dari Google Drive atau tempel kode cadangan.",
+                                        fontSize = 12.sp,
+                                        color = AuroraColors.Muted,
+                                        textAlign = TextAlign.Center
+                                    )
 
-        if (errorMessage.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = errorMessage,
-                color = MaterialTheme.colorScheme.error,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+                                    Spacer(modifier = Modifier.height(14.dp))
 
-        if (infoMessage.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = infoMessage,
-                color = AuroraColors.Green,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+                                    PrimaryButton(
+                                        text = "📁 Buka File Cadangan (Google Drive)",
+                                        enabled = !busy
+                                    ) {
+                                        openDocLauncher.launch(arrayOf("*/*"))
+                                    }
 
-        Spacer(modifier = Modifier.height(18.dp))
+                                    Spacer(modifier = Modifier.height(10.dp))
 
-        // Futuristic Glowing Action Button (Mulai Flow Kamu ->)
-        AuroraGradientPillButton(
-            text = "Masuk ke Akun",
-            isLoading = isLoading,
-            onClick = {
-                val cleanEmail = emailInput.trim()
-                if (cleanEmail.isEmpty() || passwordInput.isEmpty()) {
-                    errorMessage = "Email dan password wajib diisi."
-                } else {
-                    isLoading = true
-                    errorMessage = ""
-                    infoMessage = ""
-                    onLogin(cleanEmail, passwordInput) { success, err ->
-                        isLoading = false
-                        if (!success) {
-                            errorMessage = err ?: "Gagal masuk ke akun."
-                        }
-                    }
-                }
-            }
-        )
+                                    OutlinedTextField(
+                                        value = restoreManualInput,
+                                        onValueChange = { applyManualPayload(it) },
+                                        label = { Text("atau Tempel Kode Cadangan") },
+                                        singleLine = false,
+                                        maxLines = 2,
+                                        trailingIcon = {
+                                            IconButton(onClick = {
+                                                val clip = readClipboard(context)
+                                                if (clip.isNotBlank()) applyManualPayload(clip)
+                                            }) {
+                                                Icon(Icons.Default.ContentPaste, contentDescription = "Tempel")
+                                            }
+                                        },
+                                        textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = fieldColors()
+                                    )
 
-        Spacer(modifier = Modifier.height(10.dp))
+                                    AnimatedVisibility(visible = restorePreviewId != null) {
+                                        Column {
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = Color(0xFF1E295A),
+                                                border = BorderStroke(1.dp, AuroraColors.Green),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text("✓ Cadangan Akun Ditemukan", fontSize = 12.sp, color = AuroraColors.Green, fontWeight = FontWeight.Bold)
+                                                        Text(restorePreviewName ?: "Akun Randooom", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                                        Text("ID: ${restorePreviewId.orEmpty()}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
 
-        TextButton(onClick = onSwitchToRegister) {
-            Text(
-                text = "Belum punya akun? Daftar di sini",
-                fontSize = 12.sp,
-                color = AuroraColors.Muted
-            )
-        }
-    }
-}
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-@Composable
-private fun RegisterScreenContent(
-    onValidateUsername: (String) -> Boolean,
-    onRegisterSuccess: (
-        fullName: String,
-        username: String,
-        email: String,
-        password: String,
-        onResult: (Boolean, String?) -> Unit
-    ) -> Unit
-) {
-    var fullNameInput by remember { mutableStateOf("") }
-    var usernameInput by remember { mutableStateOf("") }
-    var emailInput by remember { mutableStateOf("") }
-    var passwordInput by remember { mutableStateOf("") }
-    var confirmPasswordInput by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(false) }
-    val keyboardController = LocalSoftwareKeyboardController.current
+                                    OutlinedTextField(
+                                        value = backupPassword,
+                                        onValueChange = {
+                                            backupPassword = it
+                                            if (errorMessage.isNotEmpty()) errorMessage = ""
+                                        },
+                                        label = { Text("Password Akun Kamu") },
+                                        leadingIcon = { Icon(Icons.Default.Lock, null, tint = AuroraColors.Violet2) },
+                                        trailingIcon = {
+                                            IconButton(onClick = { showPass = !showPass }) {
+                                                Icon(
+                                                    imageVector = if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = null
+                                                )
+                                            }
+                                        },
+                                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = fieldColors(AuroraColors.Violet)
+                                    )
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(
-            text = "Pendaftaran Akun",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = AuroraColors.Ink
-        )
-        Text(
-            text = "Buat akun Randooom baru dengan ID Username unik.",
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center,
-            color = AuroraColors.Muted,
-            modifier = Modifier.padding(top = 2.dp)
-        )
+                                    if (errorMessage.isNotBlank()) ErrorText(errorMessage)
 
-        Spacer(modifier = Modifier.height(18.dp))
+                                    Spacer(modifier = Modifier.height(16.dp))
 
-        OutlinedTextField(
-            value = fullNameInput,
-            onValueChange = {
-                fullNameInput = it
-                if (errorMessage.isNotEmpty()) errorMessage = ""
-            },
-            label = { Text("Nama Lengkap") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Person,
-                    contentDescription = null,
-                    tint = AuroraColors.Cyan
-                )
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AuroraColors.Cyan,
-                unfocusedBorderColor = AuroraColors.Line,
-                focusedLabelColor = AuroraColors.Cyan
-            )
-        )
+                                    PrimaryButton(
+                                        text = if (busy) "Memproses..." else "Masuk Sekarang",
+                                        enabled = !busy,
+                                        showSpinner = busy
+                                    ) {
+                                        when {
+                                            restorePayload.isBlank() -> errorMessage = "Buka file cadangan atau tempel kode dulu."
+                                            backupPassword.isEmpty() -> errorMessage = "Masukkan password akun kamu."
+                                            else -> {
+                                                isLoading = true
+                                                errorMessage = ""
+                                                onRestoreFromBackup(restorePayload, backupPassword, "", "") { success, err ->
+                                                    isLoading = false
+                                                    if (success) {
+                                                        backupPassword = ""
+                                                        restorePayload = ""
+                                                        restoreManualInput = ""
+                                                        onDone()
+                                                    } else {
+                                                        errorMessage = err ?: "Password salah. Silakan periksa kembali."
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = usernameInput,
-            onValueChange = { input ->
-                var clean = ""
-                for (ch in input.lowercase()) {
-                    if (ch in 'a'..'z' || ch in '0'..'9' || ch == '_') {
-                        clean += ch
-                    }
-                }
-                usernameInput = clean
-                if (errorMessage.isNotEmpty()) errorMessage = ""
-            },
-            label = { Text("Username (ID Unik)") },
-            placeholder = { Text("contoh: alex_12") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.AlternateEmail,
-                    contentDescription = null,
-                    tint = AuroraColors.Coral
-                )
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AuroraColors.Coral,
-                unfocusedBorderColor = AuroraColors.Line,
-                focusedLabelColor = AuroraColors.Coral
-            )
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = emailInput,
-            onValueChange = {
-                emailInput = it
-                if (errorMessage.isNotEmpty()) errorMessage = ""
-            },
-            label = { Text("Email") },
-            placeholder = { Text("contoh@email.com") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Email,
-                    contentDescription = null,
-                    tint = AuroraColors.Cyan
-                )
-            },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Email,
-                imeAction = ImeAction.Next
-            ),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AuroraColors.Cyan,
-                unfocusedBorderColor = AuroraColors.Line,
-                focusedLabelColor = AuroraColors.Cyan
-            )
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = passwordInput,
-            onValueChange = {
-                passwordInput = it
-                if (errorMessage.isNotEmpty()) errorMessage = ""
-            },
-            label = { Text("Password (min. 6 karakter)") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = AuroraColors.Violet2
-                )
-            },
-            trailingIcon = {
-                IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                    Icon(
-                        imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = if (passwordVisible) "Sembunyikan password" else "Tampilkan password",
-                        tint = AuroraColors.Muted
-                    )
-                }
-            },
-            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                imeAction = ImeAction.Next
-            ),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AuroraColors.Violet,
-                unfocusedBorderColor = AuroraColors.Line,
-                focusedLabelColor = AuroraColors.Violet
-            )
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = confirmPasswordInput,
-            onValueChange = {
-                confirmPasswordInput = it
-                if (errorMessage.isNotEmpty()) errorMessage = ""
-            },
-            label = { Text("Konfirmasi Password") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = AuroraColors.Violet2
-                )
-            },
-            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = { keyboardController?.hide() }
-            ),
-            singleLine = true,
-            isError = errorMessage.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AuroraColors.Violet,
-                unfocusedBorderColor = AuroraColors.Line,
-                focusedLabelColor = AuroraColors.Violet
-            )
-        )
-
-        if (errorMessage.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = errorMessage,
-                color = MaterialTheme.colorScheme.error,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // Futuristic Glowing Action Button (Mulai Flow Kamu ->)
-        AuroraGradientPillButton(
-            text = "Daftar & Masuk",
-            isLoading = isLoading,
-            onClick = {
-                val cleanFullName = fullNameInput.trim()
-                val cleanUsername = usernameInput.trim().lowercase()
-                val cleanEmail = emailInput.trim()
-
-                when {
-                    cleanFullName.isEmpty() -> errorMessage = "Nama lengkap wajib diisi"
-                    cleanUsername.isEmpty() -> errorMessage = "Username wajib diisi"
-                    cleanUsername.length < 3 -> errorMessage = "Username minimal 3 karakter"
-                    !onValidateUsername(cleanUsername) -> errorMessage = "Username '@$cleanUsername' sudah digunakan."
-                    cleanEmail.isEmpty() -> errorMessage = "Email wajib diisi"
-                    passwordInput.length < 6 -> errorMessage = "Password minimal 6 karakter"
-                    passwordInput != confirmPasswordInput -> errorMessage = "Konfirmasi password tidak cocok"
-                    else -> {
-                        isLoading = true
-                        errorMessage = ""
-                        onRegisterSuccess(cleanFullName, cleanUsername, cleanEmail, passwordInput) { success, err ->
-                            isLoading = false
-                            if (!success) {
-                                errorMessage = err ?: "Gagal mendaftarkan akun."
+                                else -> {}
                             }
                         }
                     }
                 }
             }
-        )
+
+            Spacer(modifier = Modifier.height(20.dp))
+            Text("Versi ${BuildConfig.VERSION_NAME} • Randooom", fontSize = 11.sp, color = AuroraColors.Faint)
+            Spacer(modifier = Modifier.height(12.dp))
+        }
     }
 }
 
 @Composable
-private fun AuroraGradientPillButton(
-    text: String,
-    isLoading: Boolean,
-    onClick: () -> Unit
-) {
-    Box(
+private fun PrimaryButton(text: String, enabled: Boolean = true, showSpinner: Boolean = false, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .shadow(
-                elevation = 12.dp,
-                shape = CircleShape,
-                spotColor = AuroraColors.Violet,
-                ambientColor = AuroraColors.Cyan
-            )
-            .clip(CircleShape)
-            .background(AuroraGradients.Main)
-            .clickable(enabled = !isLoading, onClick = onClick),
-        contentAlignment = Alignment.Center
+            .heightIn(min = 50.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = AuroraColors.Violet,
+            contentColor = Color.White,
+            disabledContainerColor = AuroraColors.Violet.copy(alpha = 0.4f),
+            disabledContentColor = Color.White.copy(alpha = 0.85f)
+        )
     ) {
-        if (isLoading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                color = Color.White,
-                strokeWidth = 2.dp
-            )
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = text,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+        if (showSpinner) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+            Spacer(Modifier.width(8.dp))
         }
+        Text(text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
     }
 }
 
+@Composable
+private fun fieldColors(color: Color = AuroraColors.Cyan) = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = color,
+    unfocusedBorderColor = AuroraColors.Line,
+    focusedLabelColor = color
+)
 
+@Composable
+private fun ErrorText(msg: String) {
+    Spacer(Modifier.height(8.dp))
+    Text(msg, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, textAlign = TextAlign.Center)
+}
 
+@Composable
+private fun InfoBox(text: String, isLightBg: Boolean) {
+    val bg = if (isLightBg) Color(0xFFE8F1FF) else Color(0x223B82F6)
+    Surface(shape = RoundedCornerShape(12.dp), color = bg, modifier = Modifier.fillMaxWidth()) {
+        Text(text, modifier = Modifier.padding(12.dp), fontSize = 12.sp, color = AuroraColors.Ink)
+    }
+}
+
+private fun readClipboard(context: Context): String {
+    return try {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = clipboard.primaryClip
+        if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString().orEmpty() else ""
+    } catch (_: Exception) { "" }
+}
+
+private fun queryDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+}
+
+private fun readTextBounded(context: Context, uri: Uri, maxBytes: Int): String {
+    val stream = context.contentResolver.openInputStream(uri) ?: return ""
+    return stream.use {
+        val bytes = it.readBytes()
+        if (bytes.size > maxBytes) error("Ukuran file terlalu besar.")
+        String(bytes, Charsets.UTF_8)
+    }
+}
