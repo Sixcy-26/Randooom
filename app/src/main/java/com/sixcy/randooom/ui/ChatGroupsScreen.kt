@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 import com.sixcy.randooom.peer.ChatGroup
 import com.sixcy.randooom.peer.PeerMessage
 import com.sixcy.randooom.peer.PeerUser
+import com.sixcy.randooom.peer.OnlineStatusState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -252,18 +253,16 @@ private fun CreateGroupDialog(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(text = friend.fullName, fontSize = 13.sp)
+                                    val statusState = friend.resolveOnlineState(isRelayConnected = true)
+                                    val finalStatus = if (isConnected && statusState == OnlineStatusState.OFFLINE) {
+                                        OnlineStatusState.ONLINE_FOREGROUND
+                                    } else {
+                                        statusState
+                                    }
                                     Text(
-                                        text = "Teman • " + when {
-                                            isConnected -> "Terhubung P2P"
-                                            friend.isOnline -> "Online"
-                                            else -> "Offline"
-                                        },
+                                        text = "Teman • ${finalStatus.label}",
                                         fontSize = 11.sp,
-                                        color = when {
-                                            isConnected -> Color(0xFF2E7D32)
-                                            friend.isOnline -> Color(0xFF2196F3)
-                                            else -> MaterialTheme.colorScheme.outline
-                                        }
+                                        color = finalStatus.color
                                     )
                                 }
                             }

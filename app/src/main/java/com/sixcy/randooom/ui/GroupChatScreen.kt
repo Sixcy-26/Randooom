@@ -57,6 +57,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.sixcy.randooom.peer.PeerMessage
 import com.sixcy.randooom.peer.PeerUser
+import com.sixcy.randooom.peer.OnlineStatusState
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
@@ -79,7 +80,7 @@ fun GroupChatScreen(
     groupCallLabel: String = "",
     groupCallParticipants: List<String> = emptyList(),
     groupCallSpeaking: List<String> = emptyList(),
-    memberNames: List<String> = emptyList(),
+    memberUsers: List<PeerUser> = emptyList(),
     canManageGroup: Boolean = false,
     addableMembers: List<Pair<String, String>> = emptyList(), // id to name
     onStartGroupAudioCall: (() -> Unit)? = null,
@@ -88,6 +89,8 @@ fun GroupChatScreen(
     onLeaveGroup: (() -> Unit)? = null,
     onDeleteGroup: (() -> Unit)? = null,
     onAddMember: ((String) -> Unit)? = null,
+    onKickMember: ((String) -> Unit)? = null,
+    onAddFriend: ((String) -> Unit)? = null,
     onSendMessage: (String, String?, String?, String?) -> Unit,
     onSendPing: () -> Unit,
     onSendAttachment: (String, String) -> Unit = { _, _ -> },
@@ -293,21 +296,50 @@ fun GroupChatScreen(
             onDismissRequest = { showGroupInfoDialog = false },
             title = { Text(groupName, fontWeight = FontWeight.Bold) },
             text = {
-                Column {
-                    Text("Anggota grup:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    if (memberNames.isEmpty()) {
-                        Text("Belum ada data anggota.", fontSize = 12.sp)
+                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                    item {
+                        Text("Anggota grup:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                    if (memberUsers.isEmpty()) {
+                        item { Text("Belum ada data anggota.", fontSize = 12.sp) }
                     } else {
-                        memberNames.forEach { name ->
-                            Text("• $name", fontSize = 12.sp)
+                        items(memberUsers, key = { it.id }) { member ->
+                            val isMe = member.id == currentUser?.id?.trim()?.lowercase()
+                            val isFriend = member.isFriend
+                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                Text(
+                                    text = member.fullName.ifBlank { member.id.take(8) } + if (isMe) " (Anda)" else "",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(text = member.id.take(12) + "...", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (!isMe && !isFriend && onAddFriend != null) {
+                                        TextButton(onClick = { onAddFriend(member.id) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                            Text("Tambah Teman", fontSize = 12.sp)
+                                        }
+                                    }
+                                    if (!isMe && isFriend) {
+                                        Text("Teman", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 10.dp))
+                                    }
+                                    if (canManageGroup && !isMe && onKickMember != null) {
+                                        TextButton(onClick = { onKickMember(member.id) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                            Text("Keluarkan", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider()
                         }
                     }
                     if (canManageGroup && addableMembers.isNotEmpty() && onAddMember != null) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text("Tambah anggota:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        addableMembers.forEach { (id, name) ->
+                        item {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text("Tambah anggota:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                        items(addableMembers, key = { "add_${it.first}" }) { (id, name) ->
                             TextButton(onClick = { onAddMember(id) }) { Text("+ $name") }
                         }
                     }
@@ -373,10 +405,11 @@ fun GroupChatScreen(
                         fontSize = 13.sp,
                         color = AuroraColors.HeaderInk
                     )
+                    val groupStatus = if (isP2pReady) OnlineStatusState.ONLINE_FOREGROUND else OnlineStatusState.OFFLINE
                     Text(
-                        text = if (isP2pReady) "Online" else "Offline",
+                        text = groupStatus.label,
                         fontSize = 11.sp,
-                        color = AuroraColors.HeaderInk.copy(alpha = 0.8f)
+                        color = groupStatus.color
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -430,7 +463,7 @@ fun GroupChatScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(messages) { msg ->
+            items(messages, key = { it.id }) { msg ->
                 val isMe = msg.senderId == currentUser?.id
                 val isSystem = msg.senderId == "system"
 

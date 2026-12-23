@@ -15,7 +15,8 @@ data class ChatGroup(
     val memberIds: List<String> = emptyList(),
     val createdBy: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val adminIds: List<String> = emptyList()
+    val adminIds: List<String> = emptyList(),
+    val kickedMemberIds: List<String> = emptyList()
 ) {
     fun effectiveAdminIds(): List<String> {
         val admins = adminIds.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
@@ -30,7 +31,8 @@ data class ChatGroup(
         "memberIds" to memberIds,
         "createdBy" to createdBy,
         "createdAt" to createdAt,
-        "adminIds" to effectiveAdminIds()
+        "adminIds" to effectiveAdminIds(),
+        "kickedMemberIds" to kickedMemberIds.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
     )
 
     fun toJson(): String {
@@ -45,6 +47,9 @@ data class ChatGroup(
         val admins = JSONArray()
         effectiveAdminIds().forEach { admins.put(it) }
         obj.put("adminIds", admins)
+        val kicked = JSONArray()
+        kickedMemberIds.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().forEach { kicked.put(it) }
+        obj.put("kickedMemberIds", kicked)
         return obj.toString()
     }
 
@@ -69,6 +74,14 @@ data class ChatGroup(
                 .map { it.trim().lowercase() }
                 .filter { it.isNotEmpty() }
                 .distinct()
+            val kicked = when (val raw = data["kickedMemberIds"]) {
+                is Collection<*> -> raw.mapNotNull { it as? String }
+                is Array<*> -> raw.mapNotNull { it as? String }
+                else -> emptyList()
+            }
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .distinct()
             return ChatGroup(
                 id = id,
                 name = name,
@@ -76,7 +89,8 @@ data class ChatGroup(
                 createdBy = (data["createdBy"] as? String) ?: "",
                 createdAt = (data["createdAt"] as? Number)?.toLong()
                     ?: System.currentTimeMillis(),
-                adminIds = admins
+                adminIds = admins,
+                kickedMemberIds = kicked
             )
         }
 
@@ -86,13 +100,16 @@ data class ChatGroup(
             val members = (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optString(it) }
             val adminsArr = obj.optJSONArray("adminIds")
             val admins = (0 until (adminsArr?.length() ?: 0)).mapNotNull { adminsArr?.optString(it) }
+            val kickedArr = obj.optJSONArray("kickedMemberIds")
+            val kicked = (0 until (kickedArr?.length() ?: 0)).mapNotNull { kickedArr?.optString(it) }
             ChatGroup(
                 id = obj.optString("id"),
                 name = obj.optString("name"),
                 memberIds = members,
                 createdBy = obj.optString("createdBy"),
                 createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-                adminIds = admins
+                adminIds = admins,
+                kickedMemberIds = kicked
             ).takeIf { it.id.isNotBlank() && it.name.isNotBlank() }
         } catch (e: Exception) {
             null

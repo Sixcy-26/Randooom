@@ -30,43 +30,6 @@ Identitas, presence, signaling chat, dan pertukaran pesan menggunakan **Nostr re
 - **Notifikasi & Keep-Alive:** Notifikasi pesan/panggilan dengan foreground service agar jaringan tetap aktif.
 - **Backup & Restore Akun & Chat:** Simpan/pulihkan file cadangan terenkripsi (NIP-49 & SAF Google Drive).
 
-## Changelog v2.1.5
-
-- Pemisahan kanal chat global baru (debug/release terpisah) agar riwayat global lama tidak tercampur.
-- Perbaikan duplikasi pesan masuk (parser pesan) dan peningkatan stabilitas relay/tag Nostr.
-- Perbaikan alur penghapusan event Nostr (NIP-09) dengan konfirmasi/status yang lebih jelas.
-
-## Changelog v2.1.4 (Nostr Migration & Security Hardening)
-
-### Auth / Cadangan Akun & Onboarding
-- Migrasi identitas lokal ke Nostr (kunci lokal npub/nsec, tanpa Firebase Auth/Firestore/Analytics/Crashlytics).
-- Backup akun terenkripsi password (`ncryptsec`, NIP-49 via quartz) dengan default ringan untuk HP spek rendah (logN aman), plus fallback baca backup legacy `randooom-ncryptsec:v1:`.
-- Restore cadangan memverifikasi pubkey hasil dekripsi cocok dengan file cadangan sebelum impor kunci.
-- Simpan/pulihkan cadangan via Google Password Manager & File SAF (Google Drive).
-- UI auth baru: 1-Tap Quick Start ("Mulai Chat Langsung"), pendaftaran 2 input, Masuk Akun Lama, pesan error ramah.
-- Layar pembersihan akun lama (`LegacyResetScreen`) dengan tombol hapus data aplikasi untuk migrasi bersih.
-
-### Media & Penyimpanan
-- Auto-save foto dan video ke penyimpanan perangkat (`Pictures/Randooom` & `Movies/Randooom` / cache internal) agar dapat dibuka dan diputar setiap saat di dalam aplikasi secara offline.
-
-### Privasi, Chat & Grup
-- Implementasi NIP-09 Event Deletion (`kind: 5`): penghapusan riwayat chat privat, grup, atau global otomatis mengirimkan permintaan hapus ke server relay Nostr.
-- Perbaikan keanggotaan grup: grup hanya muncul di aplikasi jika pengguna benar-benar terdaftar sebagai anggota (`memberIds`).
-- Filter chat global akun baru: menyembunyikan pesan chat global yang dikirim sebelum waktu pembuatan akun (`account_created_at`).
-- Pembersihan UI chat: mengganti `@username` dengan **Nama** pengirim di seluruh chat dan header, serta menghilangkan username & Peer ID dari halaman Profil.
-
-### Pengaturan & Keamanan
-- Tambah menu Cadangan Akun di Pengaturan > Akun: buat & simpan file cadangan terenkripsi.
-- Tambah pengaturan **"Buat / Ubah Password Akun"** bagi pengguna yang masuk via Quick Start tanpa password.
-- Zona Berbahaya di Pengaturan > Akun: tombol **"Hapus & Bersihkan Semua Data Nostr"** (Reset Total) untuk membersihkan kunci, preferensi, dan riwayat secara total.
-- Indikator online 3 warna: Hijau (Nostr + WebRTC), Biru (Online Nostr), Abu-abu (Offline); teks tetap "Online" / "Offline".
-
-### Keamanan & Stabilitas Sistem
-- Kunci privat lokal disimpan terenkripsi Android Keystore (`randooom_nostr_keys.xml`), migrasi aman dari format lama; `clearKeys()` saat logout.
-- Anti-OOM/anti-freeze: scrypt/dekripsi di background, mutex single-flight, guard `isCreatingBackup`/`isRestoringBackup`, pre-check RAM/logN.
-- Pembersihan data sensitif: tidak simpan password/secret di `rememberSaveable`, hapus payload backup sensitif lama dari prefs, tanpa log secret/stacktrace sensitif.
-- `PeerMessage` dual-read decrypt (kompatibel wire v2.1.4), fast-path Base64 untuk payload besar; BOM UTF-8 dibersihkan.
-
 ## Tech Stack
 
 | Lapisan | Teknologi / Komponen | Keterangan |
@@ -104,4 +67,8 @@ Identitas, presence, signaling chat, dan pertukaran pesan menggunakan **Nostr re
 ## Pengembang
 
 Dikembangkan oleh **Muhammad Andhika Widyatna (Sixcy)**.
+
+## Special Thanks
+
+Allah SWT, Huq Sakamara (Cenly), Tasya, Selamet, AlyBeyy, Dan Teman-Teman yang tidak bisa ku sebutkan semua 
 

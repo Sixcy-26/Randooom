@@ -33,6 +33,8 @@ import com.sixcy.randooom.R
 import com.sixcy.randooom.peer.ChatGroup
 import com.sixcy.randooom.peer.PeerMessage
 import com.sixcy.randooom.peer.PeerUser
+import com.sixcy.randooom.peer.OnlineStatusState
+import com.sixcy.randooom.peer.ChatThreadMetadata
 
 @Composable
 private fun SideDockTab(
@@ -244,9 +246,6 @@ fun MainScreen(
     groupChatMessages: Map<String, List<PeerMessage>>,
     peers: List<PeerUser>,
     privateMessages: Map<String, List<PeerMessage>>,
-    friendRequests: List<String>,
-    onAcceptRequest: (String) -> Unit,
-    onRejectRequest: (String) -> Unit,
     isOnlineConnected: Boolean,
     isP2pReady: Boolean,
     nostrRelayCount: Int = 0,
@@ -267,9 +266,11 @@ fun MainScreen(
     onLogout: () -> Unit,
     onClearGlobalChat: () -> Unit = {},
     archivedPrivateChatIds: Set<String> = emptySet(),
-    onArchivePrivateChat: (String) -> Unit = {},
-    onUnarchivePrivateChat: (String) -> Unit = {},
-    onDeletePrivateChat: (String) -> Unit = {},
+    chatMetadata: Map<String, ChatThreadMetadata> = emptyMap(),
+    onPinChat: (String, Boolean) -> Unit = { _, _ -> },
+    onArchiveChat: (String, Boolean) -> Unit = { _, _ -> },
+    onClearChat: (String) -> Unit = {},
+    onDeleteFriend: (String, Boolean, (Boolean, String?) -> Unit) -> Unit = { _, _, _ -> },
     initialTab: Int = 2
 ) {
     var selectedTab by remember { mutableIntStateOf(initialTab) }
@@ -316,17 +317,17 @@ fun MainScreen(
                                 modifier = Modifier.height(28.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            // Nostr + WebRTC status
-                            val nostrOnline = isP2pReady
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (nostrOnline) Color(0xFF4CAF50) else Color(0xFFF44336))
-                            )
+                            val statusState = currentUser?.resolveOnlineState(isRelayConnected = isOnlineConnected)
+                                ?: (if (isP2pReady) OnlineStatusState.ONLINE_FOREGROUND else OnlineStatusState.OFFLINE)
+                            val finalStatus = if (isP2pReady && statusState == OnlineStatusState.OFFLINE) {
+                                OnlineStatusState.ONLINE_FOREGROUND
+                            } else {
+                                statusState
+                            }
+                            AuroraStatusDot(status = finalStatus)
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = if (nostrOnline) "Online (${connectedPeerIds.size})" else "Offline (relay $nostrRelayCount)",
+                                text = "${finalStatus.label} (${connectedPeerIds.size})",
                                 fontSize = 10.sp,
                                 maxLines = 1,
                                 color = AuroraColors.HeaderInk.copy(alpha = 0.85f)
@@ -385,25 +386,30 @@ fun MainScreen(
                 )
                 1 -> FriendsScreen(
                     friends = friends,
-                    friendRequests = friendRequests,
                     allPeers = peers,
                     connectedPeerIds = connectedPeerIds,
                     privateMessages = privateMessages,
                     archivedChatIds = archivedPrivateChatIds,
-                    onAcceptRequest = onAcceptRequest,
-                    onRejectRequest = onRejectRequest,
+                    chatMetadata = chatMetadata,
                     onOpenPrivateChat = onOpenPrivateChat,
                     onBrowseMembers = { selectedTab = 0 },
-                    onArchiveChat = onArchivePrivateChat,
-                    onUnarchiveChat = onUnarchivePrivateChat,
-                    onDeleteChat = onDeletePrivateChat
+                    onPinChat = onPinChat,
+                    onArchiveChat = onArchiveChat,
+                    onClearChat = onClearChat,
+                    onDeleteFriend = onDeleteFriend
                 )
                 2 -> GroupChatScreen(
                     currentUser = currentUser,
                     messages = groupMessages,
                     isP2pReady = isP2pReady,
                     connectedPeerCount = connectedPeerIds.size,
-                    onlineUserCount = peers.count { it.isOnline } + if (isOnlineConnected) 1 else 0,
+                    onlineUserCount = peers
+                        .asSequence()
+                        .filter { it.isOnline }
+                        .map { it.id.trim().lowercase() }
+                        .filter { it.isNotEmpty() && it != currentUser?.id?.trim()?.lowercase().orEmpty() }
+                        .distinct()
+                        .count() + if (isOnlineConnected) 1 else 0,
                     senderPhotos = peers.associateBy({ it.id }, { it.photoBase64 }),
                     onSendMessage = onSendGroupMessage,
                     onSendPing = onSendGroupPing,

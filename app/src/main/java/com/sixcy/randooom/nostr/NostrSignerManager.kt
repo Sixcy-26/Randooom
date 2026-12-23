@@ -100,9 +100,13 @@ class NostrSignerManager(context: Context) {
     fun signAppMessage(
         contentJson: String,
         createdAtSec: Long = System.currentTimeMillis() / 1000L,
-        appTag: String = APP_TAG
+        appTag: String = APP_TAG,
+        targetPubKey: String? = null
     ): JSONObject {
-        val tags = arrayOf(arrayOf("t", appTag))
+        val tagList = mutableListOf(arrayOf("t", appTag))
+        val cleanTarget = targetPubKey?.trim()?.lowercase().orEmpty()
+        if (cleanTarget.isNotEmpty()) tagList.add(arrayOf("p", cleanTarget))
+        val tags = tagList.toTypedArray()
         val event = signer.signerSync.sign<Event>(createdAtSec, 1, tags, contentJson)
         return JSONObject(event.toJson())
     }
@@ -124,6 +128,25 @@ class NostrSignerManager(context: Context) {
         }
         val tags = arrayOf(arrayOf("t", APP_TAG))
         val event = signer.signerSync.sign<Event>(createdAtSec, 0, tags, contentObj.toString())
+        return JSONObject(event.toJson())
+    }
+
+    /** Nostr NIP-38 Kind 30315: User Status / Presence Event */
+    fun signPresenceEvent(
+        presenceState: String,
+        statusMessage: String = "",
+        createdAtSec: Long = System.currentTimeMillis() / 1000L
+    ): JSONObject {
+        val contentObj = JSONObject().apply {
+            put("presence", presenceState)
+            put("statusMessage", statusMessage)
+            put("timestamp", System.currentTimeMillis())
+        }
+        val tags = arrayOf(
+            arrayOf("d", "randooom-presence"),
+            arrayOf("t", APP_TAG)
+        )
+        val event = signer.signerSync.sign<Event>(createdAtSec, 30315, tags, contentObj.toString())
         return JSONObject(event.toJson())
     }
 
@@ -252,7 +275,8 @@ class NostrSignerManager(context: Context) {
     }
 
     companion object {
-        const val APP_TAG = "randooom-v3"
+        // Tag baru untuk semua kanal Nostr (users/teman/grup/global/chat pribadi/chat grup)
+        const val APP_TAG = "randooom-v4"
         private const val PREFS_NAME = "randooom_nostr_keys"
         private const val KEY_PRIV_LEGACY = "priv_hex"
         private const val KEY_PRIV_ENC = "priv_hex_enc_v1"

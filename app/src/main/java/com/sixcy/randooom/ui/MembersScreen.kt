@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sixcy.randooom.peer.PeerUser
+import com.sixcy.randooom.peer.OnlineStatusState
 
 @Composable
 fun MembersScreen(
@@ -110,18 +111,21 @@ fun MembersScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     val isP2pConnected = connectedPeerIds.contains(selected.id)
-                    Text(
-                        text = when {
-                            isP2pConnected -> "Online P2P"
-                            selected.isOnline -> "Online"
-                            else -> "Offline"
-                        },
-                        fontSize = 12.sp,
-                        color = when {
-                            isP2pConnected || selected.isOnline -> Color(0xFF2E7D32)
-                            else -> MaterialTheme.colorScheme.outline
-                        }
-                    )
+                    val statusState = selected.resolveOnlineState(isRelayConnected = true)
+                    val finalStatus = if (isP2pConnected && statusState == OnlineStatusState.OFFLINE) {
+                        OnlineStatusState.ONLINE_FOREGROUND
+                    } else {
+                        statusState
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AuroraStatusDot(status = finalStatus)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = finalStatus.label,
+                            fontSize = 12.sp,
+                            color = finalStatus.color
+                        )
+                    }
                     if (selected.isFriend) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -230,7 +234,13 @@ fun MembersScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        val filteredPeers = peers.filter { it.id != currentUser?.id && it.isOnline }
+        val myId = currentUser?.id?.trim()?.lowercase().orEmpty()
+        val filteredPeers = peers
+            .filter { peer ->
+                val pid = peer.id.trim().lowercase()
+                pid.isNotEmpty() && pid != myId && peer.isOnline
+            }
+            .distinctBy { it.id.trim().lowercase() }
 
         if (filteredPeers.isEmpty()) {
             Box(
@@ -261,10 +271,18 @@ fun MembersScreen(
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val isP2pConnected = connectedPeerIds.contains(peer.id)
+                            val statusState = peer.resolveOnlineState(isRelayConnected = true)
+                            val finalStatus = if (isP2pConnected && statusState == OnlineStatusState.OFFLINE) {
+                                OnlineStatusState.ONLINE_FOREGROUND
+                            } else {
+                                statusState
+                            }
                             UserAvatar(
                                 name = peer.fullName,
                                 photoBase64 = peer.photoBase64,
-                                size = 46.dp
+                                size = 46.dp,
+                                onlineStatus = finalStatus
                             )
 
                             Spacer(modifier = Modifier.width(12.dp))
@@ -275,8 +293,10 @@ fun MembersScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 15.sp
                                 )
+                                val sameUsernameCount = peers.count { it.username.equals(peer.username, true) }
+                                val displayName = if (sameUsernameCount > 1) "@${peer.username} (#${peer.id.take(6)})" else "@${peer.username}"
                                 Text(
-                                    text = "@${peer.username}",
+                                    text = displayName,
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -286,31 +306,14 @@ fun MembersScreen(
                                     fontStyle = FontStyle.Italic,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                val isP2pConnected = connectedPeerIds.contains(peer.id)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(top = 2.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                when {
-                                                    isP2pConnected -> Color(0xFF4CAF50)
-                                                    peer.isOnline -> Color(0xFF2196F3)
-                                                    else -> Color.Gray
-                                                }
-                                            )
-                                    )
+                                    AuroraStatusDot(status = finalStatus)
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    val connectionText = when {
-                                        isP2pConnected -> "Online P2P"
-                                        peer.isOnline -> "Online"
-                                        else -> "Offline"
-                                    }
                                     Text(
-                                        text = if (peer.isFriend) "Teman • $connectionText" else connectionText,
+                                        text = if (peer.isFriend) "Teman • ${finalStatus.label}" else finalStatus.label,
                                         fontSize = 11.sp,
                                         color = if (peer.isFriend) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurfaceVariant

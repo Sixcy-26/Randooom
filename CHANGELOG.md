@@ -1,5 +1,31 @@
 # Changelog Randooom
 
+## v2.1.8 (Tambah Teman Langsung & Anti Duplikat Chat)
+
+- Ubah alur pertemanan: tambah teman langsung menjadi teman (tanpa permintaan/accept), dengan sinkronisasi otomatis ke kedua sisi (`friend_add`, kompatibel dengan event lama).
+- Perbaiki chat berulang/duplikat di chat privat dan grup: dedupe atomik berdasarkan ID pesan saat menerima/menyimpan, sehingga event Nostr yang datang ganda tidak masuk dua kali.
+- Tambah filter `targetId` pada pesan privat/grup bernama agar pesan yang bukan untuk user ini tidak ikut diproses.
+- Dedupe riwayat chat saat load (privat/global/grup) untuk membersihkan duplikat lama yang sudah tersimpan.
+- Update versi aplikasi ke `2.1.8` (`versionCode 16`).
+
+## v2.1.7 (Perbaikan Permintaan Pertemanan & Info Aplikasi)
+
+- Perbaiki permintaan pertemanan yang tidak muncul: pesan Nostr bertarget (friend request/accept/reject/DM) sekarang menyertakan tag `p` penerima sehingga tertangkap subscription `#p` penerima.
+- Hardening handler/simpan permintaan pertemanan: normalisasi ID (trim/lowercase/distinct) dan validasi state sebelum mutasi/simpan/notifikasi.
+- Hapus tampilan Identitas Nostr (NPUB/Pubkey Hex) dari halaman Profil.
+- Tambah bagian "Tentang" di Pengaturan > Aplikasi (deskripsi singkat aplikasi, Dev. Sixcy, dan Special Thanks).
+- Build release APK ditandatangani dengan debug keystore.
+- Update versi aplikasi ke `2.1.7` (`versionCode 15`).
+
+## v2.1.6 (Perbaikan Notifikasi Global & Stabilitas Presence)
+
+- Ganti semua tag kanal Nostr ke `randooom-v4` (users/teman/grup/global/chat pribadi/chat grup) agar kanal baru bersih.
+- Samakan tag global chat debug dan release ke `randooom-v4`.
+- Perbaiki bug user tampil double/online ganda untuk akun yang sama (normalisasi ID + dedupe).
+- Chat global: matikan tray notifikasi dan suara; khusus ping `CUY!!` hanya getar.
+- APK release ditandatangani dengan debug keystore (signed) untuk memudahkan instalasi.
+- Update versi aplikasi ke `2.1.6` (`versionCode 14`).
+
 ## v2.1.5 (Stabilitas Relay & Penghapusan Event Nostr)
 
 - Pemisahan kanal chat global baru (debug/release terpisah) agar riwayat global lama tidak tercampur.

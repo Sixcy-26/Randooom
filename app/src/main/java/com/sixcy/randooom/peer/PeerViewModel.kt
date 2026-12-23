@@ -7,8 +7,12 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 import com.sixcy.randooom.nostr.NostrNativeClient
 import com.sixcy.randooom.nostr.NostrSignerManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,11 +33,19 @@ import java.util.UUID
  * - Chat/signaling uses Nostr relays; calls use native WebRTC.
  */
 data class CallUiState(
+    val callId: String = "",
     val peerId: String = "",
     val peerName: String = "",
     val isVideo: Boolean = false,
-    val status: String = "idle", // outgoing, incoming, connecting, connected, ended
-    val offerSdp: String? = null
+    val status: String = "idle", // idle,outgoing,incoming,connecting,connected,reconnecting,ended,failed
+    val offerSdp: String? = null,
+    val isMuted: Boolean = false,
+    val isSpeakerOn: Boolean = false,
+    val isCameraOn: Boolean = true,
+    val isFrontCamera: Boolean = true,
+    val errorMessage: String? = null,
+    val startedAt: Long = 0L,
+    val connectedAt: Long = 0L
 )
 
 data class GroupCallUiState(
@@ -45,6 +57,35 @@ data class GroupCallUiState(
     val speakingPeerIds: Set<String> = emptySet()
 )
 
+data class ChatThreadMetadata(
+    val isPinned: Boolean = false,
+    val pinnedAt: Long = 0L,
+    val isArchived: Boolean = false,
+    val archivedAt: Long = 0L,
+    val clearedBeforeTimestamp: Long = 0L
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("isPinned", isPinned)
+        put("pinnedAt", pinnedAt)
+        put("isArchived", isArchived)
+        put("archivedAt", archivedAt)
+        put("clearedBeforeTimestamp", clearedBeforeTimestamp)
+    }
+
+    companion object {
+        fun fromJson(jsonStr: String): ChatThreadMetadata {
+            val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return ChatThreadMetadata()
+            return ChatThreadMetadata(
+                isPinned = obj.optBoolean("isPinned", false),
+                pinnedAt = obj.optLong("pinnedAt", 0L),
+                isArchived = obj.optBoolean("isArchived", false),
+                archivedAt = obj.optLong("archivedAt", 0L),
+                clearedBeforeTimestamp = obj.optLong("clearedBeforeTimestamp", 0L)
+            )
+        }
+    }
+}
+
 class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private companion object {
@@ -54,19 +95,50 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val nostrClient = NostrNativeClient()
     private val nostrSigner by lazy { NostrSignerManager(getApplication()) }
+    private var callTimeoutJob: Job? = null
+    private var iceRestartJob: Job? = null
+    private var callConnectedAt: Long = 0L
+    private var iceRestartAttemptedForCallId: String? = null
+    private val processedCallEventIds = java.util.Collections.synchronizedSet(java.util.LinkedHashSet<String>())
+    private val CALL_TAG = "RandooomCall"
+    private val CALL_RING_TIMEOUT_MS = 45_000L
+    private val CALL_OFFER_MAX_AGE_MS = 60_000L
+    private val CALL_RECONNECT_GRACE_MS = 8_000L
+
     val webRtcManager by lazy {
         com.sixcy.randooom.webrtc.NativeWebRtcCallManager(
             getApplication(),
-            onLocalSdp = { type, sdp, targetId, video ->
-                val payload = JSONObject().apply { put("sdp", sdp); put("type", type); put("video", video) }.toString()
-                val msg = PeerMessage(type = if (type=="offer") "call_offer" else "call_answer", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = targetId, content = payload)
-                publishViaNostr(msg)
+            onLocalSdp = { type, sdp, targetId, callId, video ->
+                val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+                val payload = JSONObject().apply {
+                    put("sdp", sdp)
+                    put("type", type)
+                    put("video", video)
+                    put("callId", callId)
+                }.toString()
+                val msg = PeerMessage(
+                    type = if (type == "offer") "call_offer" else "call_answer",
+                    senderId = myId,
+                    senderName = _currentUser.value?.fullName.orEmpty(),
+                    targetId = targetId,
+                    content = payload
+                )
+                Log.i(CALL_TAG, "Local SDP type=$type callId=$callId target=${targetId.take(8)} video=$video len=${sdp.length}")
+                publishCallSignal(msg, callId, "sdp-$type")
             },
-            onIce = { candidate, targetId ->
-                val msg = PeerMessage(type = "call_ice", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = targetId, content = candidate)
-                publishViaNostr(msg)
+            onIce = { candidate, targetId, callId ->
+                val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+                val msg = PeerMessage(
+                    type = "call_ice",
+                    senderId = myId,
+                    senderName = _currentUser.value?.fullName.orEmpty(),
+                    targetId = targetId,
+                    content = candidate
+                )
+                publishCallSignal(msg, callId, "ice")
             },
-            onState = { state -> if (state.contains("connected")) _activeCall.update { it?.copy(status = "connected") } else if (state.contains("failed") || state.contains("closed")) { nativeWebRtcClose() } }
+            onState = { state -> handleWebRtcState(state) },
+            onError = { message -> handleWebRtcError(message) }
         )
     }
 
@@ -125,6 +197,47 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private val _isOnlineConnected = MutableStateFlow(false)
     val isOnlineConnected: StateFlow<Boolean> = _isOnlineConnected.asStateFlow()
 
+    private val _isAppForeground = MutableStateFlow(true)
+    val isAppForeground: StateFlow<Boolean> = _isAppForeground.asStateFlow()
+
+    val currentUserOnlineState: StateFlow<OnlineStatusState> = combine(
+        _isOnlineConnected,
+        _isAppForeground,
+        _currentUser
+    ) { isConnected, isForeground, user ->
+        OnlineStatusHelper.resolveStatus(
+            isRelayConnected = isConnected,
+            isAppForeground = isForeground,
+            isUserOnlineFlag = user?.isOnline ?: false,
+            presenceState = if (isForeground) "online_foreground" else "online_background"
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OnlineStatusState.OFFLINE)
+
+    @Volatile private var presenceHeartbeatJob: Job? = null
+    @Volatile private var lastPublishedPresenceState: String? = null
+    @Volatile private var lastPresencePublishTime: Long = 0L
+
+    private val processedEventIds = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun resolvePubkeyHex(input: String): String? {
+        val clean = input.trim().lowercase()
+        if (clean.isEmpty()) return null
+        if (clean.startsWith("npub1")) {
+            return runCatching {
+                val (hrp, bytes) = com.sixcy.randooom.nostr.Nip19.decode(clean)
+                if (hrp == "npub") com.sixcy.randooom.nostr.Nip19.bytesToHex(bytes) else null
+            }.getOrNull()
+        }
+        if (clean.matches(Regex("^[0-9a-f]{64}$"))) {
+            return clean
+        }
+        val uname = clean.removePrefix("@")
+        val match = cachedRemoteUsers.find { 
+            it.username.equals(uname, true) || it.id.equals(clean, true) || it.fullName.equals(uname, true)
+        }
+        return match?.id?.takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
+    }
+
     private val _connectedPeerIds = MutableStateFlow<Set<String>>(emptySet())
     val connectedPeerIds: StateFlow<Set<String>> = _connectedPeerIds.asStateFlow()
 
@@ -162,8 +275,23 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private val _groupChatMessages = MutableStateFlow<Map<String, List<PeerMessage>>>(emptyMap())
     val groupChatMessages: StateFlow<Map<String, List<PeerMessage>>> = _groupChatMessages.asStateFlow()
 
+    private val _chatMetadata = MutableStateFlow<Map<String, ChatThreadMetadata>>(emptyMap())
+    val chatMetadata: StateFlow<Map<String, ChatThreadMetadata>> = _chatMetadata.asStateFlow()
+
     private val _privateMessages = MutableStateFlow<Map<String, List<PeerMessage>>>(emptyMap())
     val privateMessages: StateFlow<Map<String, List<PeerMessage>>> = _privateMessages.asStateFlow()
+
+    val filteredPrivateMessages: StateFlow<Map<String, List<PeerMessage>>> = combine(_privateMessages, _chatMetadata) { msgsMap, metaMap ->
+        val result = mutableMapOf<String, List<PeerMessage>>()
+        for ((friendId, list) in msgsMap) {
+            val meta = metaMap[friendId] ?: ChatThreadMetadata()
+            val filtered = list.filter { it.timestamp > meta.clearedBeforeTimestamp }
+            if (filtered.isNotEmpty()) {
+                result[friendId] = filtered
+            }
+        }
+        result
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val _archivedPrivateChats = MutableStateFlow<Set<String>>(emptySet())
     val archivedPrivateChats: StateFlow<Set<String>> = _archivedPrivateChats.asStateFlow()
@@ -271,18 +399,40 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun publishViaNostr(msg: PeerMessage): String? {
         return try {
+            val event = buildSignedAppEvent(msg) ?: return null
+            val eventId = event.optString("id", "").takeIf { it.isNotBlank() }
+            nostrClient.publish(event)
+            eventId
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "publishViaNostr failed: ${e.message}", e)
+            null
+        }
+    }
+
+    private suspend fun publishViaNostrAwaitAck(msg: PeerMessage): Map<String, com.sixcy.randooom.nostr.RelayOkResult> {
+        return try {
+            val event = buildSignedAppEvent(msg) ?: return emptyMap()
+            val eventId = event.optString("id", "")
+            Log.i(CALL_TAG, "Publishing signal eventId=${eventId.take(12)} type=${msg.type} to=${msg.targetId?.take(8)}")
+            nostrClient.publishAndAwaitOk(event, timeoutMs = 8000L)
+        } catch (e: Exception) {
+            Log.w(CALL_TAG, "publishViaNostrAwaitAck failed type=${msg.type}: ${e.message}", e)
+            emptyMap()
+        }
+    }
+
+    private fun buildSignedAppEvent(msg: PeerMessage): org.json.JSONObject? {
+        return try {
             val secret = when {
                 !msg.targetId.isNullOrBlank() -> EncryptionHelper.secretForPeers(msg.senderId, msg.targetId)
                 !msg.groupId.isNullOrBlank() && msg.groupId != PeerMessage.GLOBAL_GROUP_ID -> EncryptionHelper.secretForGroup(msg.groupId)
                 else -> EncryptionHelper.DEFAULT_SECRET
             }
             val tag = if (isGlobalChatMessage(msg)) globalChatTag() else NostrSignerManager.APP_TAG
-            val event = nostrSigner.signAppMessage(msg.toWireJson(secret), msg.timestamp / 1000L, tag)
-            val eventId = event.optString("id", "").takeIf { it.isNotBlank() }
-            nostrClient.publish(event)
-            eventId
+            val targetPubKey = msg.targetId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            nostrSigner.signAppMessage(msg.toWireJson(secret), msg.timestamp / 1000L, tag, targetPubKey)
         } catch (e: Exception) {
-            Log.w("PeerViewModel", "publishViaNostr failed: ${e.message}")
+            Log.w("PeerViewModel", "buildSignedAppEvent failed type=${msg.type}: ${e.message}", e)
             null
         }
     }
@@ -330,9 +480,131 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun processIncomingNostrProfile(pubkey: String, content: String) {
+    fun setAppForeground(foreground: Boolean) {
+        _isAppForeground.value = foreground
+        publishPresenceStatus(force = true)
+    }
+
+    fun publishPresenceStatus(force: Boolean = false) {
+        val user = _currentUser.value ?: return
+        val isRelayConnected = _isOnlineConnected.value
+        val now = System.currentTimeMillis()
+
+        val presenceState = when {
+            !user.isOnline -> "offline"
+            _isAppForeground.value -> "online_foreground"
+            else -> "online_background"
+        }
+
+        if (!force && lastPublishedPresenceState == presenceState && (now - lastPresencePublishTime) < 5000L) {
+            return
+        }
+
+        lastPublishedPresenceState = presenceState
+        lastPresencePublishTime = now
+
+        // 1. Kirim event NIP-38 (kind 30315)
+        try {
+            if (isRelayConnected) {
+                val presenceEvent = nostrSigner.signPresenceEvent(
+                    presenceState = presenceState,
+                    statusMessage = user.statusMessage
+                )
+                nostrClient.publish(presenceEvent)
+            }
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "publishPresenceEvent (kind 30315) error: ${e.message}")
+        }
+
+        // 2. Kirim pesan presence/profile (kind 1) untuk kompatibilitas broad
+        try {
+            val payload = JSONObject().apply {
+                put("username", user.username)
+                put("fullName", user.fullName)
+                put("statusMessage", if (presenceState != "offline") user.statusMessage else "Offline")
+                put("isOnline", presenceState != "offline")
+                put("presence", presenceState)
+                put("timestamp", now)
+                put("photoBase64", user.photoBase64 ?: "")
+            }
+            val msg = PeerMessage(
+                type = "presence",
+                senderId = user.id,
+                senderName = user.fullName,
+                senderUsername = user.username,
+                content = payload.toString()
+            )
+            publishViaNostr(msg)
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "publishPresenceMessage error: ${e.message}")
+        }
+    }
+
+    private fun startPresenceHeartbeatLoop() {
+        if (presenceHeartbeatJob?.isActive == true) return
+        presenceHeartbeatJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(30_000L) // Heartbeat 30 detik
+                if (_currentUser.value != null && _isOnlineConnected.value) {
+                    publishPresenceStatus(force = false)
+                }
+                // Evaluasi TTL remote users (2.5 menit / 150 detik)
+                val now = System.currentTimeMillis()
+                var modified = false
+                cachedRemoteUsers = cachedRemoteUsers.map { u ->
+                    if (u.isOnline && u.lastHeartbeatTimestamp > 0L && (now - u.lastHeartbeatTimestamp) > OnlineStatusState.TTL_MS) {
+                        modified = true
+                        u.copy(isOnline = false, presenceState = "offline")
+                    } else {
+                        u
+                    }
+                }
+                if (modified) {
+                    withContext(Dispatchers.Main) {
+                        mergePeersAndFriends()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun processIncomingNostrPresence(pubkey: String, content: String, createdAtSec: Long) {
         val cleanPubkey = pubkey.trim().lowercase()
         if (cleanPubkey.isEmpty()) return
+        val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+        if (cleanPubkey == myId) return
+
+        val obj = runCatching { JSONObject(content) }.getOrNull()
+        val presenceState = obj?.optString("presence", "online_foreground") ?: "online_foreground"
+        val statusMessage = obj?.optString("statusMessage", "Online (Nostr)") ?: "Online (Nostr)"
+        val ts = obj?.optLong("timestamp", 0L)?.takeIf { it > 0L } ?: (createdAtSec * 1000L)
+        val isOnline = presenceState != "offline"
+
+        val existing = cachedRemoteUsers.find { it.id.equals(cleanPubkey, true) }
+        val updated = (existing ?: PeerUser(
+            id = cleanPubkey,
+            username = cleanPubkey.take(8),
+            fullName = cleanPubkey.take(8)
+        )).copy(
+            presenceState = presenceState,
+            lastHeartbeatTimestamp = ts,
+            statusMessage = statusMessage,
+            isOnline = isOnline,
+            isFriend = cachedFriendIds.contains(cleanPubkey)
+        )
+
+        cachedRemoteUsers = cachedRemoteUsers.filterNot { it.id.equals(cleanPubkey, true) } + updated
+        if (isOnline) {
+            _connectedPeerIds.update { it + cleanPubkey }
+        } else {
+            _connectedPeerIds.update { it - cleanPubkey }
+        }
+        mergePeersAndFriends()
+    }
+
+    private fun processIncomingNostrProfile(pubkey: String, content: String, createdAt: Long = 0L) {
+        val cleanPubkey = pubkey.trim().lowercase()
+        if (!Regex("^[0-9a-f]{64}$").matches(cleanPubkey)) return
         val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
         val isFromSelf = cleanPubkey == myId
         val obj = runCatching { JSONObject(content) }.getOrNull() ?: return
@@ -341,7 +613,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val fullName = obj.optString("display_name", obj.optString("name", cleanPubkey.take(8)))
         val statusMessage = obj.optString("about", "Online (Nostr)")
         val photoBase64 = obj.optString("picture", "").ifBlank { null }
-        
+        val pState = obj.optString("presence", "online_foreground")
+
+        Log.d("PeerViewModel", "Profile resolved: pubkey=$cleanPubkey username=$username created_at=$createdAt")
+
         if (isFromSelf) {
             _currentUser.update { current ->
                 current?.copy(
@@ -354,14 +629,21 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         
+        val existing = cachedRemoteUsers.find { it.id.equals(cleanPubkey, true) }
+        if (existing != null && createdAt > 0L && existing.lastHeartbeatTimestamp > 0L && (createdAt * 1000L) < existing.lastHeartbeatTimestamp) {
+            return // older event, skip
+        }
+        
         val user = PeerUser(
             id = cleanPubkey,
             username = username,
             fullName = fullName,
             statusMessage = statusMessage,
-            isOnline = true,
+            isOnline = pState != "offline",
+            presenceState = pState,
+            lastHeartbeatTimestamp = if (createdAt > 0L) createdAt * 1000L else System.currentTimeMillis(),
             isFriend = cachedFriendIds.contains(cleanPubkey),
-            photoBase64 = photoBase64
+            photoBase64 = photoBase64 ?: existing?.photoBase64
         )
         
         cachedRemoteUsers = cachedRemoteUsers.filterNot { it.id.equals(cleanPubkey, true) } + user
@@ -418,18 +700,25 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         nostrClient.addListener(object : NostrNativeClient.Listener {
             override fun onEvent(relay: String, eventJson: JSONObject) {
                 try {
+                    val eventId = eventJson.optString("id", "")
+                    if (eventId.isNotEmpty() && !processedEventIds.add(eventId)) {
+                        return // duplicate event ignored
+                    }
                     val kind = eventJson.optInt("kind", 1)
-                    val pubkey = eventJson.optString("pubkey", "")
+                    val pubkey = eventJson.optString("pubkey", "").trim().lowercase()
+                    val createdAt = eventJson.optLong("created_at", 0L)
                     val content = eventJson.optString("content", "")
                     if (!hasAcceptedAppTag(eventJson)) return
 
+                    Log.d("PeerViewModel", "Diagnostic Event received: kind=$kind pubkey=$pubkey id=$eventId relay=$relay")
+
                     when (kind) {
-                        0 -> processIncomingNostrProfile(pubkey, content)
+                        0 -> processIncomingNostrProfile(pubkey, content, createdAt)
                         3 -> processIncomingNostrContactList(pubkey, eventJson.optJSONArray("tags"))
                         40 -> processIncomingNostrGroup(pubkey, content)
+                        30315 -> processIncomingNostrPresence(pubkey, content, createdAt)
                         1 -> {
                             val msg = PeerMessage.parseJson(content) ?: return
-                            // Tolak pesan chat global lama (tag lama) agar tidak masuk ke ruang global baru.
                             if (isGlobalChatMessage(msg) && !hasGlobalChatTag(eventJson)) return
                             processIncomingMessage(msg)
                         }
@@ -448,16 +737,19 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 _isOnlineConnected.value = hasRelay
                 if (hasRelay && !wasReady) {
                     connectToOnlinePeers()
-                    broadcastProfilePresence(online = true)
+                    publishPresenceStatus(force = true)
                     publishNostrContactList()
+                    startPresenceHeartbeatLoop()
                 }
             }
         })
         nostrClient.connect()
         val appTag = NostrSignerManager.APP_TAG
         val globalTag = globalChatTag()
-        nostrClient.subscribe("$appTag-app", """{"kinds":[0,1,3,40],"#t":["$appTag","$globalTag"],"limit":200}""")
-        nostrClient.subscribe("$appTag-${user.id}", """{"kinds":[0,1,3,40],"#p":["${user.id}"],"limit":200}""")
+        val since = (System.currentTimeMillis() / 1000L) - (10 * 60) // 10 min skew tolerance
+        nostrClient.subscribe("$appTag-app", """{"kinds":[0,1,3,40,30315],"#t":["$appTag","$globalTag"],"since":$since,"limit":200}""")
+        nostrClient.subscribe("$appTag-${user.id}", """{"kinds":[0,1,3,40,30315],"#p":["${user.id}"],"since":$since,"limit":200}""")
+        startPresenceHeartbeatLoop()
     }
 
     private fun initPeerEngineIfReady() {
@@ -544,20 +836,24 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun saveFriendRequests(userId: String, reqs: List<String>) {
         val key = "friend_reqs_${userId.trim().lowercase()}"
-        val arr = JSONArray(); reqs.forEach { arr.put(it) }
+        val clean = reqs.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        val arr = JSONArray(); clean.forEach { arr.put(it) }
         prefs.edit().putString(key, arr.toString()).apply()
     }
 
     private fun loadFriendRequests(userId: String): List<String> {
         val key = "friend_reqs_${userId.trim().lowercase()}"
         val jsonStr = prefs.getString(key, null) ?: return emptyList()
-        return try { val arr = JSONArray(jsonStr); (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } } catch (e: Exception) { emptyList() }
+        return try {
+            val arr = JSONArray(jsonStr)
+            (0 until arr.length()).map { arr.optString(it).trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+        } catch (e: Exception) { emptyList() }
     }
 
     private fun loadSession() {
-        val savedId = prefs.getString("current_user_id", null)?.trim().orEmpty()
+        val savedId = prefs.getString("current_user_id", null)?.trim()?.lowercase().orEmpty()
         val isFirebaseFlag = prefs.getBoolean("is_firebase_account", false) || prefs.contains("firebase_uid")
-        val isInvalidNostrHex = savedId.isNotEmpty() && (!Regex("^[0-9a-f]{64}$").matches(savedId.lowercase()))
+        val isInvalidNostrHex = savedId.isNotEmpty() && (!Regex("^[0-9a-f]{64}$").matches(savedId))
 
         if (isFirebaseFlag || isInvalidNostrHex) {
             _isLegacyFirebaseAccount.value = true
@@ -568,11 +864,17 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             saveSession(null)
             return
         }
-        val cached = _registeredAccounts.value.find { it.id == savedId }
-        val user = cached ?: PeerUser(id = savedId, username = prefs.getString("current_username", "") ?: "", fullName = prefs.getString("current_fullname", "") ?: savedId.take(8), statusMessage = "Online (Nostr)", isOnline = true)
+        val cached = _registeredAccounts.value.find { it.id.equals(savedId, true) }
+        val user = (cached ?: PeerUser(
+            id = savedId,
+            username = prefs.getString("current_username", "") ?: "",
+            fullName = prefs.getString("current_fullname", "") ?: savedId.take(8),
+            statusMessage = "Online (Nostr)",
+            isOnline = true
+        )).copy(id = savedId, isOnline = true)
         cachedFriendIds = loadFriendsCache(savedId)
         _friendRequests.value = loadFriendRequests(savedId)
-        _currentUser.value = user.copy(isOnline = true)
+        _currentUser.value = user
         mergePeersAndFriends()
         filterGroupsForCurrentUser()
         startDirectoryListeners(savedId)
@@ -651,13 +953,18 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             val keys = root.keys()
             while (keys.hasNext()) {
                 val groupId = keys.next()
-                val arr = root.getJSONArray(groupId)
-                val list = mutableListOf<PeerMessage>()
-                for (i in 0 until arr.length()) { PeerMessage.parseJson(arr.getString(i))?.let { list.add(it) } }
-                map[groupId] = list
+                val arr = root.optJSONArray(groupId) ?: continue
+                val raw = (0 until arr.length()).mapNotNull { PeerMessage.parseJson(arr.getString(it)) }
+                val deduped = raw.fold(mutableListOf<PeerMessage>()) { acc, msg ->
+                    val (merged, _) = mergeGroupMessages(acc, msg)
+                    acc.clear(); acc.addAll(merged); acc
+                }
+                if (deduped.isNotEmpty()) map[groupId] = deduped
             }
             _groupChatMessages.value = map
-        } catch (_: Exception) { /* ignore */ }
+        } catch (e: Exception) {
+            Log.w("PeerViewModel", "loadGroupChatHistory failed: ${e.message}")
+        }
     }
 
     private fun saveGroupChatHistory() {
@@ -677,7 +984,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 val arr = JSONArray(groupJson)
                 val list = mutableListOf<PeerMessage>()
                 for (i in 0 until arr.length()) { PeerMessage.parseJson(arr.getString(i))?.let { list.add(it) } }
-                _groupMessages.value = list
+                _groupMessages.value = list.distinctBy { it.id }
             } catch (_: Exception) { /* ignore */ }
         }
         val privateJson = prefs.getString("private_messages", null)
@@ -691,7 +998,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     val arr = obj.getJSONArray(friendId)
                     val list = mutableListOf<PeerMessage>()
                     for (i in 0 until arr.length()) { PeerMessage.parseJson(arr.getString(i))?.let { list.add(it) } }
-                    map[friendId] = list
+                    map[friendId] = list.distinctBy { it.id }
                 }
                 _privateMessages.value = map
             } catch (_: Exception) { /* ignore */ }
@@ -700,6 +1007,20 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         _archivedPrivateChats.value = archived.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
         val blocked = prefs.getStringSet("blocked_user_ids", emptySet()) ?: emptySet()
         _blockedUserIds.value = blocked.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+
+        val metaJson = prefs.getString("chat_metadata_json", null)
+        if (metaJson != null) {
+            try {
+                val obj = JSONObject(metaJson)
+                val map = mutableMapOf<String, ChatThreadMetadata>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    map[k] = ChatThreadMetadata.fromJson(obj.getString(k))
+                }
+                _chatMetadata.value = map
+            } catch (_: Exception) { /* ignore */ }
+        }
     }
 
     private fun saveChatHistory() {
@@ -711,8 +1032,13 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             for ((friendId, list) in _privateMessages.value) {
                 val arr = JSONArray(); for (msg in list.takeLast(300)) { arr.put(msg.toJson()) }; privateObj.put(friendId, arr)
             }
+            val metaObj = JSONObject()
+            for ((friendId, meta) in _chatMetadata.value) {
+                metaObj.put(friendId, meta.toJson())
+            }
             prefs.edit()
                 .putString("private_messages", privateObj.toString())
+                .putString("chat_metadata_json", metaObj.toString())
                 .putStringSet("archived_private_chats", _archivedPrivateChats.value)
                 .putStringSet("blocked_user_ids", _blockedUserIds.value)
                 .apply()
@@ -758,22 +1084,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private fun stopDirectoryListeners() { /* no-op for Nostr */ }
 
     private fun broadcastProfilePresence(online: Boolean) {
-        val user = _currentUser.value ?: return
-        val profile = JSONObject().apply {
-            put("username", user.username)
-            put("fullName", user.fullName)
-            put("statusMessage", if (online) user.statusMessage else "Offline")
-            put("isOnline", online)
-            put("photoBase64", user.photoBase64 ?: "")
-        }
-        val msg = PeerMessage(
-            type = "profile",
-            senderId = user.id,
-            senderName = user.fullName,
-            senderUsername = user.username,
-            content = profile.toString()
-        )
-        publishViaNostr(msg)
+        publishPresenceStatus(force = true)
     }
 
     fun isUsernameAvailable(username: String): Boolean {
@@ -885,7 +1196,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val cleanUsername = username.trim().lowercase()
         if (cleanFullName.isEmpty() || cleanUsername.isEmpty()) { onResult(false, "Nama dan username wajib diisi."); return }
         if (cleanUsername.length < 3 || !cleanUsername.matches(Regex("^[a-z0-9_]+$"))) { onResult(false, "Username minimal 3 karakter (huruf kecil, angka, atau garis bawah)."); return }
-        val pubKey = try { nostrSigner.pubKeyHex() } catch (e: Exception) { onResult(false, "Gagal memuat kunci Nostr: ${e.message}"); return }
+        val pubKey = try { nostrSigner.pubKeyHex().trim().lowercase() } catch (e: Exception) { onResult(false, "Gagal memuat kunci Nostr: ${e.message}"); return }
         val user = PeerUser(
             id = pubKey,
             username = cleanUsername,
@@ -917,12 +1228,25 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     fun setOnlineStatus(online: Boolean) {
         val user = _currentUser.value ?: return
         _currentUser.value = user.copy(isOnline = online)
-        if (online) { initPeerEngineIfReady(); connectToOnlinePeers() }
-        broadcastProfilePresence(online)
+        if (online) {
+            initPeerEngineIfReady()
+            connectToOnlinePeers()
+            startPresenceHeartbeatLoop()
+        }
+        publishPresenceStatus(force = true)
     }
 
     fun logoutUser() {
-        broadcastProfilePresence(false)
+        runCatching {
+            val user = _currentUser.value
+            if (user != null) {
+                val offlineEvent = nostrSigner.signPresenceEvent("offline", "Offline")
+                nostrClient.publish(offlineEvent)
+            }
+        }
+        publishPresenceStatus(force = true)
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = null
         runCatching { nostrSigner.clearKeys() }
         prefs.edit().remove("account_created_at").apply()
         stopDirectoryListeners()
@@ -966,42 +1290,46 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         broadcastProfilePresence(true)
     }
 
-    fun sendFriendRequest(targetPeerId: String, onResult: (Boolean, String?) -> Unit) {
+    fun addFriend(targetInput: String, onResult: (Boolean, String?) -> Unit) {
         val user = _currentUser.value ?: return
-        val cleanTarget = targetPeerId.trim().lowercase()
-        if (cleanTarget.isEmpty() || cleanTarget == user.id.lowercase()) { onResult(false, "Tidak dapat menambah diri sendiri."); return }
-        if (cachedFriendIds.contains(cleanTarget)) { onResult(false, "Sudah menjadi teman."); return }
-        val msg = PeerMessage(type = "friend_request", senderId = user.id, senderName = user.fullName, senderUsername = user.username, targetId = cleanTarget, content = user.username)
-        publishViaNostr(msg)
-        onResult(true, "Permintaan pertemanan terkirim!")
-    }
+        val resolvedPubkey = resolvePubkeyHex(targetInput)
+        if (resolvedPubkey == null) {
+            Log.w("PeerViewModel", "addFriend failed: unable to resolve target input '$targetInput'")
+            onResult(false, "User '$targetInput' tidak ditemukan. Masukkan npub, pubkey hex 64-karakter, atau username yang valid.")
+            return
+        }
+        val cleanTarget = resolvedPubkey.trim().lowercase()
+        if (cleanTarget == user.id.lowercase()) {
+            onResult(false, "Tidak dapat menambah diri sendiri.")
+            return
+        }
+        if (cachedFriendIds.contains(cleanTarget)) {
+            onResult(false, "Sudah menjadi teman.")
+            return
+        }
 
-    fun acceptFriendRequest(senderId: String, onResult: (Boolean, String?) -> Unit) {
-        val user = _currentUser.value ?: return
-        val cleanSender = senderId.trim().lowercase()
-        if (cleanSender.isEmpty()) return
-        cachedFriendIds = cachedFriendIds + cleanSender
+        Log.i("PeerViewModel", "Adding friend: input='$targetInput' resolvedPubkey='$cleanTarget'")
+
+        cachedFriendIds = cachedFriendIds + cleanTarget
         saveFriendsCache(user.id, cachedFriendIds)
         publishNostrContactList()
-        _friendRequests.update { it - cleanSender }
+        _friendRequests.update { it - cleanTarget }
         saveFriendRequests(user.id, _friendRequests.value)
         mergePeersAndFriends()
-        connectToPeer(cleanSender)
-        val msg = PeerMessage(type = "friend_accept", senderId = user.id, senderName = user.fullName, senderUsername = user.username, targetId = cleanSender, content = "accepted")
+        connectToPeer(cleanTarget)
+
+        val msg = PeerMessage(
+            type = "friend_add",
+            senderId = user.id,
+            senderName = user.fullName,
+            senderUsername = user.username,
+            targetId = cleanTarget,
+            content = "added"
+        )
         publishViaNostr(msg)
-        onResult(true, null)
+        onResult(true, "Berhasil ditambahkan sebagai teman.")
     }
 
-    fun rejectFriendRequest(senderId: String, onResult: (Boolean, String?) -> Unit) {
-        val user = _currentUser.value ?: return
-        val cleanSender = senderId.trim().lowercase()
-        if (cleanSender.isEmpty()) return
-        _friendRequests.update { it - cleanSender }
-        saveFriendRequests(user.id, _friendRequests.value)
-        val msg = PeerMessage(type = "friend_reject", senderId = user.id, senderName = user.fullName, senderUsername = user.username, targetId = cleanSender, content = "rejected")
-        publishViaNostr(msg)
-        onResult(true, null)
-    }
 
     fun connectToPeer(peerId: String) {
         val cleanId = peerId.trim().lowercase()
@@ -1011,6 +1339,70 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun flushPendingPrivateMessages(peerId: String) { if (peerId.isBlank()) return }
+
+    private fun addPrivateMessage(friendId: String, msg: PeerMessage): Boolean {
+        val key = friendId.trim().lowercase()
+        while (true) {
+            val cur = _privateMessages.value
+            val list = cur[key] ?: emptyList()
+            if (list.any { it.id == msg.id }) return false
+            val next = cur + (key to (list + msg))
+            if (_privateMessages.compareAndSet(cur, next)) return true
+        }
+    }
+
+    private fun addGlobalGroupMessage(msg: PeerMessage): Boolean {
+        while (true) {
+            val cur = _groupMessages.value
+            if (cur.any { it.id == msg.id }) return false
+            if (_groupMessages.compareAndSet(cur, cur + msg)) return true
+        }
+    }
+
+    private fun canonicalMsgKey(msg: PeerMessage): String {
+        val nid = msg.nostrEventId?.trim()?.lowercase().orEmpty()
+        if (nid.isNotEmpty()) return "n:$nid"
+        return "m:${'$'}{msg.id.trim()}"
+    }
+
+    private fun sortMessagesDeterministic(list: List<PeerMessage>): List<PeerMessage> {
+        return list.sortedWith(compareBy<PeerMessage> { it.timestamp }.thenBy { (it.nostrEventId ?: it.id).lowercase() })
+    }
+
+    private fun mergeGroupMessages(existing: List<PeerMessage>, incoming: PeerMessage): Pair<List<PeerMessage>, Boolean> {
+        val inKey = canonicalMsgKey(incoming)
+        val idx = existing.indexOfFirst { canonicalMsgKey(it) == inKey || it.id == incoming.id || (!it.nostrEventId.isNullOrBlank() && it.nostrEventId == incoming.nostrEventId) }
+        return if (idx >= 0) {
+            val old = existing[idx]
+            val merged = old.copy(
+                msgStatus = when {
+                    incoming.msgStatus == "read" -> "read"
+                    incoming.msgStatus == "delivered" && old.msgStatus != "read" -> "delivered"
+                    else -> old.msgStatus
+                },
+                nostrEventId = old.nostrEventId ?: incoming.nostrEventId,
+                reactions = if (incoming.reactions.isNotEmpty()) incoming.reactions else old.reactions,
+                content = old.content.ifBlank { incoming.content }
+            )
+            val mutable = existing.toMutableList()
+            mutable[idx] = merged
+            sortMessagesDeterministic(mutable) to false
+        } else {
+            sortMessagesDeterministic(existing + incoming) to true
+        }
+    }
+
+    private fun addGroupChatMessage(groupId: String, msg: PeerMessage): Boolean {
+        val key = groupId.trim()
+        if (key.isEmpty()) return false
+        while (true) {
+            val cur = _groupChatMessages.value
+            val list = cur[key] ?: emptyList()
+            val (merged, isNew) = mergeGroupMessages(list, msg)
+            val next = cur + (key to merged)
+            if (_groupChatMessages.compareAndSet(cur, next)) return isNew
+        }
+    }
 
     fun sendGroupMessage(text: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
         sendGlobalGroupMessage(type = "group", content = text.trim(), replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
@@ -1031,10 +1423,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         if (type == "image" || type == "video") {
             runCatching { MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, type, cleanContent) }
         }
-        _groupMessages.update { current -> if (current.any { it.id == msg.id }) current else current + msg }
-        saveChatHistory()
+        val added = addGlobalGroupMessage(msg)
+        if (added) saveChatHistory()
         val eventId = publishViaNostr(msg)
-        if (!eventId.isNullOrBlank()) {
+        if (added && !eventId.isNullOrBlank()) {
             _groupMessages.update { current -> current.map { if (it.id == msg.id) it.copy(nostrEventId = eventId) else it } }
             saveChatHistory()
         }
@@ -1078,7 +1470,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val me = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
         val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: run { onResult(false, "Grup tidak ditemukan."); return }
         if (!group.isAdmin(me)) { onResult(false, "Hanya admin yang bisa mengundang anggota."); return }
-        val toAdd = friendIds.map { it.trim().lowercase() }.filter { it.isNotEmpty() && it != me && !group.memberIds.contains(it) }.distinct()
+        val toAdd = friendIds.map { it.trim().lowercase() }.filter { it.isNotEmpty() && it != me && !group.memberIds.contains(it) && !group.kickedMemberIds.contains(it) }.distinct()
         if (toAdd.isEmpty()) { onResult(false, "Tidak ada teman baru untuk diundang."); return }
         val updatedGroup = group.copy(memberIds = (group.memberIds + toAdd).distinct())
         _chatGroups.update { list -> list.map { if (it.id == groupId) updatedGroup else it } }
@@ -1116,6 +1508,47 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         onResult(true, null)
     }
 
+    fun kickMemberFromGroup(groupId: String, targetMemberId: String, onResult: (Boolean, String?) -> Unit) {
+        val me = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+        val target = targetMemberId.trim().lowercase()
+        val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: run { onResult(false, "Grup tidak ditemukan."); return }
+        if (!group.isAdmin(me)) { onResult(false, "Hanya admin yang bisa mengeluarkan anggota."); return }
+        if (target.isBlank() || !Regex("^[0-9a-f]{64}$").matches(target)) { onResult(false, "ID anggota tidak valid."); return }
+        if (target == me) { onResult(false, "Anda tidak bisa mengeluarkan diri sendiri."); return }
+        if (!group.memberIds.contains(target)) { onResult(false, "Anggota tidak ada di grup."); return }
+        if (target == group.createdBy.trim().lowercase()) { onResult(false, "Creator grup tidak bisa dikeluarkan."); return }
+        if (group.isAdmin(target) && group.createdBy.trim().lowercase() != me) { onResult(false, "Hanya creator yang bisa mengeluarkan admin."); return }
+
+        val updatedGroup = group.copy(
+            memberIds = group.memberIds.filter { it != target },
+            adminIds = group.effectiveAdminIds().filter { it != target },
+            kickedMemberIds = (group.kickedMemberIds + target).map { it.trim().lowercase() }.distinct()
+        )
+        _chatGroups.update { list -> list.map { if (it.id == groupId) updatedGroup else it } }
+        saveChatGroups()
+
+        val sys = PeerMessage(type = "group", groupId = groupId, senderId = "system", senderName = "Sistem Grup", content = "Seorang anggota dikeluarkan dari grup oleh admin.")
+        addGroupChatMessage(groupId, sys)
+        saveGroupChatHistory()
+
+        val payload = JSONObject().apply {
+            put("groupId", group.id)
+            put("name", updatedGroup.name)
+            put("memberIds", JSONArray(updatedGroup.memberIds))
+            put("adminIds", JSONArray(updatedGroup.effectiveAdminIds()))
+            put("kickedMemberIds", JSONArray(updatedGroup.kickedMemberIds))
+            put("createdBy", updatedGroup.createdBy)
+            put("createdAt", updatedGroup.createdAt)
+            put("action", "kick")
+            put("targetId", target)
+            put("kickedAt", System.currentTimeMillis())
+        }.toString()
+
+        publishViaNostr(PeerMessage(type = "group_kick", senderId = me, senderName = _currentUser.value?.fullName.orEmpty(), targetId = target, groupId = groupId, content = payload))
+        broadcastGroupSync(updatedGroup, extraType = "group_sync")
+        onResult(true, null)
+    }
+
     fun sendGroupChatMessage(groupId: String, text: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
         sendNamedGroupMessage(groupId = groupId, type = "group", content = text.trim(), replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
     }
@@ -1134,8 +1567,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         if (type == "image" || type == "video") {
             runCatching { MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, type, cleanContent) }
         }
-        _groupChatMessages.update { current -> val list = current[cleanGroupId] ?: emptyList(); if (list.any { it.id == msg.id }) current else current + (cleanGroupId to (list + msg)) }
-        saveGroupChatHistory()
+        val added = addGroupChatMessage(cleanGroupId, msg)
+        if (added) saveGroupChatHistory()
         group.memberIds.filter { it != user.id }.forEach { memberId -> publishViaNostr(msg.copy(targetId = memberId)) }
     }
     fun sendPrivateMessage(
@@ -1164,17 +1597,15 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             replyToContent = replyToContent
         )
 
-        _privateMessages.update { currentMap ->
-            val list = currentMap[cleanTarget] ?: emptyList()
-            if (list.any { it.id == msg.id }) currentMap else currentMap + (cleanTarget to (list + msg))
-        }
-        saveChatHistory()
+        val added = addPrivateMessage(cleanTarget, msg)
+        if (added) saveChatHistory()
 
         val eventId = publishViaNostr(msg)
-        if (!eventId.isNullOrBlank()) {
+        if (added && !eventId.isNullOrBlank()) {
             _privateMessages.update { currentMap ->
-                val list = currentMap[cleanTarget] ?: return@update currentMap
-                currentMap + (cleanTarget to list.map { if (it.id == msg.id) it.copy(nostrEventId = eventId) else it })
+                val key = cleanTarget
+                val list = currentMap[key] ?: return@update currentMap
+                currentMap + (key to list.map { if (it.id == msg.id) it.copy(nostrEventId = eventId) else it })
             }
             saveChatHistory()
         }
@@ -1201,11 +1632,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, cleanType, cleanContent)
         }
 
-        _privateMessages.update { currentMap ->
-            val list = currentMap[cleanTarget] ?: emptyList()
-            if (list.any { it.id == msg.id }) currentMap else currentMap + (cleanTarget to (list + msg))
-        }
-        saveChatHistory()
+        val added = addPrivateMessage(cleanTarget, msg)
+        if (added) saveChatHistory()
 
         // Kirim via Nostr (relay pubsub)
         publishViaNostr(msg)
@@ -1317,46 +1745,252 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun normalizePubkey(id: String): String = id.trim().lowercase()
+
+    private fun isValidPubkey(id: String): Boolean = Regex("^[0-9a-f]{64}$").matches(normalizePubkey(id))
+
+    private fun markCallEventProcessed(eventId: String): Boolean {
+        val clean = eventId.trim()
+        if (clean.isEmpty()) return true
+        val added = processedCallEventIds.add(clean)
+        if (processedCallEventIds.size > 4000) {
+            val it = processedCallEventIds.iterator()
+            var removeCount = 1000
+            while (it.hasNext() && removeCount > 0) { it.next(); it.remove(); removeCount-- }
+        }
+        return added
+    }
+
+    private fun publishCallSignal(msg: PeerMessage, callId: String, reason: String) {
+        viewModelScope.launch {
+            val result = publishViaNostrAwaitAck(msg)
+            val okCount = result.values.count { it.accepted }
+            val failCount = result.values.size - okCount
+            Log.i(CALL_TAG, "Signal sent reason=$reason type=${msg.type} callId=$callId to=${msg.targetId?.take(8)} ok=$okCount fail=$failCount")
+            result.forEach { (relay, r) ->
+                Log.i(CALL_TAG, "Relay ACK callId=$callId type=${msg.type} relay=$relay accepted=${r.accepted} timeout=${r.timeout} sendFailed=${r.sendFailed} msg=${r.message}")
+            }
+            if (okCount == 0) {
+                Log.w(CALL_TAG, "No relay accepted signal reason=$reason type=${msg.type} callId=$callId")
+            }
+        }
+    }
+
+    private fun scheduleCallTimeout(callId: String, status: String, timeoutMs: Long = CALL_RING_TIMEOUT_MS) {
+        callTimeoutJob?.cancel()
+        callTimeoutJob = viewModelScope.launch {
+            delay(timeoutMs)
+            val call = _activeCall.value ?: return@launch
+            if (call.callId != callId || call.status != status) return@launch
+            Log.w(CALL_TAG, "Call timeout status=$status callId=$callId peer=${call.peerId.take(8)}")
+            val myId = _currentUser.value?.id.orEmpty()
+            val type = if (status == "outgoing") "call_cancel" else "call_reject"
+            publishCallSignal(
+                PeerMessage(type = type, senderId = myId, senderName = _currentUser.value?.fullName.orEmpty(), targetId = call.peerId,
+                    content = JSONObject().apply { put("callId", callId); put("reason", "timeout") }.toString()),
+                callId, "timeout-$status"
+            )
+            finishCall("ended", "Panggilan tidak dijawab.")
+        }
+    }
+
+    private fun cancelCallTimeout() {
+        callTimeoutJob?.cancel()
+        callTimeoutJob = null
+    }
+
+    private fun scheduleIceRestart(callId: String) {
+        if (iceRestartAttemptedForCallId == callId) {
+            Log.w(CALL_TAG, "ICE restart already attempted callId=$callId")
+            finishCall("failed", "Koneksi panggilan gagal. Coba lagi.")
+            return
+        }
+        val call = _activeCall.value ?: return
+        if (call.callId != callId) return
+        iceRestartAttemptedForCallId = callId
+        _activeCall.update { it?.copy(status = "reconnecting", errorMessage = null) }
+        Log.i(CALL_TAG, "Scheduling ICE restart callId=$callId")
+        iceRestartJob?.cancel()
+        iceRestartJob = viewModelScope.launch {
+            delay(1500)
+            val cur = _activeCall.value ?: return@launch
+            if (cur.callId != callId) return@launch
+            webRtcManager.restartIce { err ->
+                if (err != null) {
+                    Log.w(CALL_TAG, "ICE restart failed callId=$callId err=$err")
+                    finishCall("failed", "Koneksi panggilan gagal: $err")
+                } else {
+                    Log.i(CALL_TAG, "ICE restart offer sent callId=$callId")
+                }
+            }
+        }
+    }
+
+    private fun handleWebRtcState(state: String) {
+        val call = _activeCall.value ?: return
+        Log.i(CALL_TAG, "WebRTC state=$state callId=${call.callId} status=${call.status}")
+        when (state) {
+            "checking" -> _activeCall.update { it?.copy(status = "connecting", errorMessage = null) }
+            "connected", "completed" -> {
+                cancelCallTimeout()
+                iceRestartJob?.cancel()
+                if (callConnectedAt == 0L) callConnectedAt = System.currentTimeMillis()
+                _activeCall.update { it?.copy(status = "connected", errorMessage = null, connectedAt = if (it.connectedAt == 0L) System.currentTimeMillis() else it.connectedAt) }
+                runCatching { com.sixcy.randooom.telecom.RandooomConnectionService.currentConnection?.setActive() }
+            }
+            "disconnected" -> {
+                val cur = _activeCall.value ?: return
+                if (cur.status == "connected" || cur.status == "connecting") {
+                    _activeCall.update { it?.copy(status = "reconnecting") }
+                    iceRestartJob?.cancel()
+                    iceRestartJob = viewModelScope.launch {
+                        delay(CALL_RECONNECT_GRACE_MS)
+                        val latest = _activeCall.value ?: return@launch
+                        if (latest.callId == cur.callId && latest.status == "reconnecting") {
+                            scheduleIceRestart(cur.callId)
+                        }
+                    }
+                }
+            }
+            "failed" -> {
+                val cur = _activeCall.value ?: return
+                if (cur.status == "ended" || cur.status == "failed") return
+                scheduleIceRestart(cur.callId)
+            }
+            "closed" -> { /* explicit cleanup handled elsewhere */ }
+        }
+    }
+
+    private fun handleWebRtcError(message: String) {
+        val call = _activeCall.value ?: return
+        Log.w(CALL_TAG, "WebRTC error callId=${call.callId}: $message")
+        _activeCall.update { it?.copy(errorMessage = message) }
+    }
+
+    fun toggleCallMute() {
+        val call = _activeCall.value ?: return
+        val next = !call.isMuted
+        webRtcManager.setMuted(next)
+        _activeCall.update { it?.copy(isMuted = next) }
+    }
+
+    fun toggleCallSpeaker() {
+        val call = _activeCall.value ?: return
+        val next = !call.isSpeakerOn
+        webRtcManager.setSpeakerphone(next)
+        _activeCall.update { it?.copy(isSpeakerOn = next) }
+    }
+
+    fun toggleCallCamera() {
+        val call = _activeCall.value ?: return
+        val next = !call.isCameraOn
+        webRtcManager.setVideoEnabled(next)
+        _activeCall.update { it?.copy(isCameraOn = next) }
+    }
+
+    fun switchCallCamera() {
+        val call = _activeCall.value ?: return
+        if (!call.isVideo) return
+        webRtcManager.switchCamera { front -> _activeCall.update { it?.copy(isFrontCamera = front) } }
+    }
+
+    private fun finishCall(status: String = "ended", error: String? = null) {
+        cancelCallTimeout()
+        iceRestartJob?.cancel()
+        iceRestartJob = null
+        callConnectedAt = 0L
+        com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
+        runCatching { webRtcManager.close() }
+        runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
+        val call = _activeCall.value
+        if (error != null) {
+            _activeCall.value = call?.copy(status = status, errorMessage = error) ?: CallUiState(status = status, errorMessage = error)
+            viewModelScope.launch {
+                delay(2200)
+                val cur = _activeCall.value
+                if (cur != null && (cur.status == "ended" || cur.status == "failed")) _activeCall.value = null
+            }
+        } else {
+            _activeCall.value = null
+        }
+    }
+
     fun startCall(targetPeerId: String, video: Boolean) {
-        val cleanTarget = targetPeerId.trim().lowercase()
-        if (cleanTarget.isEmpty()) return
-        if (_activeCall.value != null) return
-        val name = _peers.value.firstOrNull { it.id == cleanTarget }?.fullName ?: cleanTarget
-        _activeCall.value = CallUiState(peerId = cleanTarget, peerName = name, isVideo = video, status = "outgoing")
-        Log.i("PeerViewModel", "Start call to=$cleanTarget video=$video")
+        val cleanTarget = normalizePubkey(targetPeerId)
+        if (cleanTarget.isEmpty() || !isValidPubkey(cleanTarget)) {
+            Log.w(CALL_TAG, "startCall rejected: invalid target=${cleanTarget.take(8)}")
+            return
+        }
+        val current = _activeCall.value
+        if (current != null && current.status !in listOf("ended", "failed")) {
+            Log.w(CALL_TAG, "startCall ignored: already in call status=${current.status} callId=${current.callId}")
+            return
+        }
+        val name = _peers.value.firstOrNull { it.id == cleanTarget }?.fullName ?: cleanTarget.take(8)
+        val callId = UUID.randomUUID().toString()
+        iceRestartAttemptedForCallId = null
+        callConnectedAt = 0L
+        _activeCall.value = CallUiState(
+            callId = callId,
+            peerId = cleanTarget,
+            peerName = name,
+            isVideo = video,
+            status = "outgoing",
+            isSpeakerOn = video,
+            isCameraOn = video,
+            startedAt = System.currentTimeMillis()
+        )
+        Log.i(CALL_TAG, "Start call callId=$callId to=${cleanTarget.take(8)} video=$video")
         com.sixcy.randooom.telecom.TelecomHelper.placeOutgoingCall(getApplication(), name)
-        webRtcManager.startCall(cleanTarget, video)
+        scheduleCallTimeout(callId, "outgoing")
+        webRtcManager.startCall(cleanTarget, callId, video)
     }
 
     fun acceptIncomingCall() {
         val call = _activeCall.value ?: return
+        if (call.status != "incoming") {
+            Log.w(CALL_TAG, "acceptIncomingCall ignored status=${call.status} callId=${call.callId}")
+            return
+        }
         com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
-        _activeCall.value = call.copy(status = "connecting")
-        val offerSdp = call.offerSdp ?: return
+        cancelCallTimeout()
+        _activeCall.value = call.copy(status = "connecting", isSpeakerOn = call.isVideo, errorMessage = null)
+        val offerSdp = call.offerSdp ?: run {
+            finishCall("failed", "Penawaran panggilan tidak valid.")
+            return
+        }
         runCatching { com.sixcy.randooom.telecom.RandooomConnectionService.currentConnection?.setActive() }
-        webRtcManager.acceptOffer(call.peerId, offerSdp, call.isVideo)
+        Log.i(CALL_TAG, "Accept call callId=${call.callId} from=${call.peerId.take(8)} video=${call.isVideo}")
+        webRtcManager.acceptOffer(call.peerId, call.callId, offerSdp, call.isVideo)
     }
 
     fun rejectIncomingCall() {
         val call = _activeCall.value ?: return
-        com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
-        val msg = PeerMessage(type = "call_reject", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = call.peerId, content = "rejected")
-        publishViaNostr(msg)
-        runCatching { webRtcManager.close() }
-        runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
-        _activeCall.value = null
+        if (call.status != "incoming") return
+        Log.i(CALL_TAG, "Reject call callId=${call.callId} from=${call.peerId.take(8)}")
+        val myId = _currentUser.value?.id.orEmpty()
+        publishCallSignal(
+            PeerMessage(type = "call_reject", senderId = myId, senderName = _currentUser.value?.fullName.orEmpty(), targetId = call.peerId,
+                content = JSONObject().apply { put("callId", call.callId); put("reason", "rejected") }.toString()),
+            call.callId, "reject"
+        )
+        finishCall("ended")
     }
 
     fun endCall() {
-        val call = _activeCall.value
-        com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
-        if (call != null) {
-            val msg = PeerMessage(type = "call_end", senderId = _currentUser.value?.id.orEmpty(), senderName = _currentUser.value?.fullName.orEmpty(), targetId = call.peerId, content = "")
-            publishViaNostr(msg)
+        val call = _activeCall.value ?: return
+        Log.i(CALL_TAG, "End call callId=${call.callId} status=${call.status} peer=${call.peerId.take(8)}")
+        val myId = _currentUser.value?.id.orEmpty()
+        val type = when (call.status) {
+            "outgoing", "incoming" -> "call_cancel"
+            else -> "call_end"
         }
-        runCatching { webRtcManager.close() }
-        runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
-        _activeCall.value = null
+        publishCallSignal(
+            PeerMessage(type = type, senderId = myId, senderName = _currentUser.value?.fullName.orEmpty(), targetId = call.peerId,
+                content = JSONObject().apply { put("callId", call.callId); put("reason", "ended") }.toString()),
+            call.callId, "end-$type"
+        )
+        finishCall("ended")
     }
 
     fun startGroupCall(groupId: String, video: Boolean) {
@@ -1734,10 +2368,36 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         saveGroupChatHistory()
     }
 
+    fun pinPrivateChat(friendId: String, pin: Boolean) {
+        val clean = friendId.trim().lowercase()
+        if (clean.isEmpty()) return
+        _chatMetadata.update { current ->
+            val existing = current[clean] ?: ChatThreadMetadata()
+            val updatedMeta = existing.copy(
+                isPinned = pin,
+                pinnedAt = if (pin) System.currentTimeMillis() else 0L,
+                isArchived = if (pin) false else existing.isArchived
+            )
+            current + (clean to updatedMeta)
+        }
+        saveChatHistory()
+    }
+
     fun clearPrivateChat(friendId: String) {
         val clean = friendId.trim().lowercase()
         val ids = (_privateMessages.value[clean] ?: emptyList()).mapNotNull { it.nostrEventId ?: it.id.takeIf { id -> id.isNotBlank() } }
         deleteHistoryEventsFromRelays(ids)
+        val now = System.currentTimeMillis()
+        _chatMetadata.update { current ->
+            val existing = current[clean] ?: ChatThreadMetadata()
+            current + (clean to existing.copy(
+                clearedBeforeTimestamp = now,
+                isPinned = false,
+                pinnedAt = 0L,
+                isArchived = false,
+                archivedAt = 0L
+            ))
+        }
         _privateMessages.update { current ->
             val updated = current.toMutableMap()
             updated[clean] = emptyList()
@@ -1747,17 +2407,56 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         saveChatHistory()
     }
 
-    fun archivePrivateChat(friendId: String) {
+    fun archivePrivateChat(friendId: String, archive: Boolean = true) {
         val clean = friendId.trim().lowercase()
         if (clean.isEmpty()) return
-        _archivedPrivateChats.update { it + clean }
+        _chatMetadata.update { current ->
+            val existing = current[clean] ?: ChatThreadMetadata()
+            val updatedMeta = existing.copy(
+                isArchived = archive,
+                archivedAt = if (archive) System.currentTimeMillis() else 0L,
+                isPinned = if (archive) false else existing.isPinned,
+                pinnedAt = if (archive) 0L else existing.pinnedAt
+            )
+            current + (clean to updatedMeta)
+        }
+        _archivedPrivateChats.update { set -> if (archive) set + clean else set - clean }
         saveChatHistory()
     }
 
+    fun archivePrivateChat(friendId: String) {
+        archivePrivateChat(friendId, true)
+    }
+
     fun unarchivePrivateChat(friendId: String) {
-        val clean = friendId.trim().lowercase()
-        _archivedPrivateChats.update { it - clean }
-        saveChatHistory()
+        archivePrivateChat(friendId, false)
+    }
+
+    fun deleteFriend(friendId: String, alsoClearChat: Boolean, onResult: (Boolean, String?) -> Unit) {
+        val user = _currentUser.value
+        val cleanTarget = friendId.trim().lowercase()
+        if (cleanTarget.isEmpty()) {
+            onResult(false, "ID teman tidak valid.")
+            return
+        }
+        if (!cachedFriendIds.contains(cleanTarget)) {
+            onResult(false, "Teman tidak ditemukan dalam daftar.")
+            return
+        }
+
+        cachedFriendIds = cachedFriendIds - cleanTarget
+        if (user != null) {
+            saveFriendsCache(user.id, cachedFriendIds)
+            publishNostrContactList()
+        }
+        _connectedPeerIds.update { it - cleanTarget }
+
+        if (alsoClearChat) {
+            clearPrivateChat(cleanTarget)
+        }
+
+        mergePeersAndFriends()
+        onResult(true, "Teman berhasil dihapus.")
     }
 
     fun blockUser(userId: String) {
@@ -1802,6 +2501,21 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val title = if (isGroup) (groupName ?: "Randooom") else msg.senderName
         val isPing = msg.type == "ping" || msg.content == "CUY!!"
         val type = notifType ?: if (isGroup) "group" else "private"
+
+        // Chat global: tanpa tray/notifikasi suara. Hanya getar untuk ping CUY!!.
+        if (type == "global") {
+            if (isPing &&
+                !com.sixcy.randooom.notif.ChatNotifications.isMuted(getApplication(), type) &&
+                com.sixcy.randooom.notif.ChatNotifications.isVibrationEnabled(getApplication(), type)
+            ) {
+                com.sixcy.randooom.notif.ChatNotifications.vibrateDevice(
+                    getApplication(),
+                    longArrayOf(0, 200, 100, 200, 100, 400)
+                )
+            }
+            return
+        }
+
         if (isPing && com.sixcy.randooom.notif.ChatNotifications.isAppInForeground &&
             com.sixcy.randooom.notif.ChatNotifications.activeChatType != type
         ) {
@@ -1864,17 +2578,27 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 if (p.optBoolean("isOnline", true)) _connectedPeerIds.update { it + senderId } else _connectedPeerIds.update { it - senderId }
                 mergePeersAndFriends()
             }
-            "friend_request" -> {
+            "friend_request", "friend_add" -> {
                 if (isFromSelf) return
                 val target = msg.targetId?.trim()?.lowercase().orEmpty()
                 if (target.isNotEmpty() && target != myId) return
-                if (cachedFriendIds.contains(senderId)) return
-                val updated = (_friendRequests.value + senderId).distinct()
-                if (updated != _friendRequests.value) {
-                    _friendRequests.value = updated
-                    val me = _currentUser.value?.id ?: return
-                    saveFriendRequests(me, updated)
-                    com.sixcy.randooom.notif.ChatNotifications.showFriendRequestNotification(getApplication(), senderId)
+                if (senderId.isBlank()) return
+                val me = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+                if (me.isEmpty()) return
+
+                val wasFriend = cachedFriendIds.contains(senderId)
+                val hadRequest = _friendRequests.value.contains(senderId)
+
+                if (!wasFriend) {
+                    cachedFriendIds = cachedFriendIds + senderId
+                    saveFriendsCache(me, cachedFriendIds)
+                    publishNostrContactList()
+                    mergePeersAndFriends()
+                    connectToPeer(senderId)
+                }
+                if (hadRequest) {
+                    _friendRequests.update { it - senderId }
+                    saveFriendRequests(me, _friendRequests.value)
                 }
             }
             "friend_accept" -> {
@@ -1901,18 +2625,61 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 val target = msg.targetId?.trim()?.lowercase().orEmpty()
                 if (target.isNotEmpty() && target != myId) return
                 val p = runCatching { JSONObject(msg.content) }.getOrNull() ?: return
+                val kicked = (0 until (p.optJSONArray("kickedMemberIds")?.length() ?: 0)).map { i -> p.optJSONArray("kickedMemberIds")!!.optString(i).trim().lowercase() }.filter { it.isNotBlank() }
                 val g = ChatGroup.fromMap(mapOf(
                     "id" to p.optString("groupId", msg.groupId ?: ""),
                     "name" to p.optString("name", "Grup"),
                     "memberIds" to (0 until (p.optJSONArray("memberIds")?.length() ?: 0)).map { i -> p.optJSONArray("memberIds")!!.optString(i) },
                     "adminIds" to (0 until (p.optJSONArray("adminIds")?.length() ?: 0)).map { i -> p.optJSONArray("adminIds")!!.optString(i) },
                     "createdBy" to p.optString("createdBy", senderId),
-                    "createdAt" to p.optLong("createdAt", System.currentTimeMillis())
+                    "createdAt" to p.optLong("createdAt", System.currentTimeMillis()),
+                    "kickedMemberIds" to kicked
                 )) ?: return
-                if (g.memberIds.contains(myId)) {
-                    _chatGroups.update { list -> val exists = list.any { it.id == g.id }; if (exists) list.map { if (it.id == g.id) g else it } else list + g }
+                val existing = _chatGroups.value.firstOrNull { it.id == g.id }
+                val senderIsKnownAdmin = existing?.isAdmin(senderId) == true || g.isAdmin(senderId) || senderId == g.createdBy.trim().lowercase()
+                if (!senderIsKnownAdmin && existing != null) {
+                    Log.w("PeerViewModel", "Ignored group_sync from non-admin sender=${senderId.take(8)} group=${g.id}")
+                    return
+                }
+                val mergedKicked = (g.kickedMemberIds + (existing?.kickedMemberIds ?: emptyList())).map { it.trim().lowercase() }.distinct()
+                val merged = g.copy(kickedMemberIds = mergedKicked, memberIds = g.memberIds.filter { !mergedKicked.contains(it.trim().lowercase()) })
+                if (merged.memberIds.contains(myId) && !merged.kickedMemberIds.contains(myId)) {
+                    _chatGroups.update { list -> val exists = list.any { it.id == merged.id }; if (exists) list.map { if (it.id == merged.id) merged else it } else list + merged }
+                    saveChatGroups()
+                } else {
+                    _chatGroups.update { list -> list.filterNot { it.id == merged.id } }
                     saveChatGroups()
                 }
+            }
+            "group_kick" -> {
+                if (isFromSelf) return
+                val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                if (target.isNotEmpty() && target != myId) return
+                val gid = (msg.groupId ?: runCatching { JSONObject(msg.content).optString("groupId") }.getOrDefault("")).trim()
+                val group = _chatGroups.value.firstOrNull { it.id == gid } ?: return
+                if (!group.isAdmin(senderId)) {
+                    Log.w("PeerViewModel", "Ignored forged group_kick from non-admin sender=${senderId.take(8)} group=$gid")
+                    return
+                }
+                val p = runCatching { JSONObject(msg.content) }.getOrNull()
+                val kickedTarget = p?.optString("targetId")?.trim()?.lowercase().orEmpty().ifBlank { myId }
+                if (kickedTarget != myId) {
+                    if (group.isAdmin(senderId)) {
+                        val updated = group.copy(
+                            memberIds = group.memberIds.filter { it != kickedTarget },
+                            adminIds = group.effectiveAdminIds().filter { it != kickedTarget },
+                            kickedMemberIds = (group.kickedMemberIds + kickedTarget).distinct()
+                        )
+                        _chatGroups.update { list -> list.map { if (it.id == gid) updated else it } }
+                        saveChatGroups()
+                    }
+                    return
+                }
+                _chatGroups.update { list -> list.filterNot { it.id == gid } }
+                saveChatGroups()
+                _groupChatMessages.update { it - gid }
+                saveGroupChatHistory()
+                Log.i("PeerViewModel", "Kicked from group $gid by ${senderId.take(8)}")
             }
             "group_leave" -> {
                 if (isFromSelf) return
@@ -1932,37 +2699,158 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             }
             "call_offer" -> {
                 if (isFromSelf) return
+                val age = System.currentTimeMillis() - msg.timestamp
+                if (age > CALL_OFFER_MAX_AGE_MS) {
+                    Log.w(CALL_TAG, "Ignored stale call_offer from={senderId.take(8)} ageMs=age eventId={msg.nostrEventId?.take(12)}")
+                    return
+                }
                 val payload = runCatching { JSONObject(msg.content) }.getOrNull()
-                val sdp = payload?.optString("sdp").orEmpty()
-                val isVideo = payload?.optBoolean("video", false) ?: false
-                val name = _peers.value.firstOrNull { it.id == senderId }?.fullName ?: senderId
-                Log.i("PeerViewModel", "Incoming call_offer from=$senderId video=$isVideo sdp=${sdp.length}")
-                _activeCall.value = CallUiState(peerId = senderId, peerName = name, isVideo = isVideo, status = "incoming", offerSdp = sdp)
+                if (payload == null) {
+                    Log.w(CALL_TAG, "Ignored call_offer with invalid payload from={senderId.take(8)}")
+                    return
+                }
+                val sdp = payload.optString("sdp").orEmpty()
+                val isVideo = payload.optBoolean("video", false)
+                val incomingCallId = payload.optString("callId").trim().ifBlank { msg.id }
+                if (sdp.isBlank()) {
+                    Log.w(CALL_TAG, "Ignored call_offer without SDP callId=incomingCallId from={senderId.take(8)}")
+                    return
+                }
+                if (!markCallEventProcessed(msg.nostrEventId ?: msg.id)) {
+                    Log.i(CALL_TAG, "Duplicate call_offer ignored callId=incomingCallId eventId={msg.nostrEventId?.take(12)}")
+                    return
+                }
+                val currentCall = _activeCall.value
+                val myPubkey = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
+                val name = _peers.value.firstOrNull { it.id == senderId }?.fullName ?: senderId.take(8)
+                Log.i(CALL_TAG, "Incoming call_offer callId=incomingCallId from={senderId.take(8)} video=isVideo ageMs=age sdpLen={sdp.length}")
+
+                if (currentCall != null && currentCall.status == "outgoing") {
+                    // Glare: both sides calling. Deterministic tie-breaker on normalized pubkeys.
+                    if (myPubkey.isNotEmpty() && myPubkey < senderId) {
+                        Log.i(CALL_TAG, "Glare: polite peer yielding outgoing callId={currentCall.callId} to incoming=incomingCallId from={senderId.take(8)}")
+                        publishCallSignal(
+                            PeerMessage(type = "call_cancel", senderId = myPubkey, senderName = _currentUser.value?.fullName.orEmpty(), targetId = currentCall.peerId,
+                                content = JSONObject().apply { put("callId", currentCall.callId); put("reason", "glare-yield") }.toString()),
+                            currentCall.callId, "glare-yield"
+                        )
+                        runCatching { webRtcManager.close() }
+                        runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
+                        cancelCallTimeout()
+                    } else {
+                        Log.i(CALL_TAG, "Glare: impolite peer ignoring incoming offer callId=incomingCallId from={senderId.take(8)} (keeping outgoing={currentCall.callId})")
+                        publishCallSignal(
+                            PeerMessage(type = "call_busy", senderId = myPubkey, senderName = _currentUser.value?.fullName.orEmpty(), targetId = senderId,
+                                content = JSONObject().apply { put("callId", incomingCallId); put("reason", "glare") }.toString()),
+                            incomingCallId, "glare-busy"
+                        )
+                        return
+                    }
+                } else if (currentCall != null && currentCall.status in listOf("incoming", "connecting", "connected", "reconnecting")) {
+                    Log.i(CALL_TAG, "Busy: rejecting incoming callId=incomingCallId from={senderId.take(8)} activeCallId={currentCall.callId}")
+                    publishCallSignal(
+                        PeerMessage(type = "call_busy", senderId = myPubkey, senderName = _currentUser.value?.fullName.orEmpty(), targetId = senderId,
+                            content = JSONObject().apply { put("callId", incomingCallId); put("reason", "busy") }.toString()),
+                        incomingCallId, "busy"
+                    )
+                    return
+                }
+
+                iceRestartAttemptedForCallId = null
+                callConnectedAt = 0L
+                _activeCall.value = CallUiState(peerId = senderId, peerName = name, isVideo = isVideo, status = "incoming", offerSdp = sdp, callId = incomingCallId, isSpeakerOn = isVideo, isCameraOn = isVideo, startedAt = System.currentTimeMillis())
                 com.sixcy.randooom.telecom.TelecomHelper.addIncomingCall(getApplication(), name, isVideo)
+                scheduleCallTimeout(incomingCallId, "incoming")
             }
             "call_answer" -> {
                 if (isFromSelf) return
+                if (!markCallEventProcessed(msg.nostrEventId ?: (msg.id + ":ans"))) return
                 val payload = runCatching { JSONObject(msg.content) }.getOrNull()
-                val sdp = payload?.optString("sdp").orEmpty()
-                if (sdp.isNotBlank()) {
-                    webRtcManager.setRemoteAnswer(sdp)
-                    _activeCall.update { it?.copy(status = "connected") }
-                    runCatching { com.sixcy.randooom.telecom.RandooomConnectionService.currentConnection?.setActive() }
+                if (payload == null) {
+                    Log.w(CALL_TAG, "Ignored call_answer invalid payload from={senderId.take(8)}")
+                    return
                 }
+                val answerCallId = payload.optString("callId").trim()
+                val sdp = payload.optString("sdp").orEmpty()
+                val currentCall = _activeCall.value
+                if (currentCall == null) {
+                    Log.w(CALL_TAG, "Ignored call_answer no active call from={senderId.take(8)} callId=answerCallId")
+                    return
+                }
+                if (answerCallId.isNotBlank() && currentCall.callId.isNotBlank() && answerCallId != currentCall.callId) {
+                    Log.w(CALL_TAG, "Ignored call_answer callId mismatch current={currentCall.callId} got=answerCallId")
+                    return
+                }
+                if (currentCall.peerId != senderId) {
+                    Log.w(CALL_TAG, "Ignored call_answer from unexpected peer={senderId.take(8)} expected={currentCall.peerId.take(8)}")
+                    return
+                }
+                if (sdp.isBlank()) {
+                    Log.w(CALL_TAG, "Ignored call_answer empty sdp callId={currentCall.callId}")
+                    return
+                }
+                Log.i(CALL_TAG, "Received call_answer callId={currentCall.callId} from={senderId.take(8)} sdpLen={sdp.length}")
+                cancelCallTimeout()
+                webRtcManager.setRemoteAnswer(sdp, currentCall.callId)
+                _activeCall.update { it?.copy(status = "connecting", errorMessage = null) }
+                runCatching { com.sixcy.randooom.telecom.RandooomConnectionService.currentConnection?.setActive() }
             }
             "call_ice" -> {
                 if (isFromSelf) return
+                if (!markCallEventProcessed(msg.nostrEventId ?: (msg.id + ":ice"))) return
                 val cand = runCatching { JSONObject(msg.content) }.getOrNull()
-                val c = cand?.optString("candidate").orEmpty().ifBlank { msg.content }
-                if (c.isNotBlank()) webRtcManager.addIce(c, cand?.optString("sdpMid","0") ?: "0", cand?.optInt("sdpMLineIndex",0) ?: 0)
+                if (cand == null) {
+                    Log.w(CALL_TAG, "Ignored call_ice invalid payload from={senderId.take(8)}")
+                    return
+                }
+                val iceCallId = cand.optString("callId").trim()
+                val currentCall = _activeCall.value
+                if (currentCall == null) {
+                    Log.w(CALL_TAG, "Ignored call_ice no active call from={senderId.take(8)} callId=iceCallId")
+                    return
+                }
+                if (iceCallId.isNotBlank() && currentCall.callId.isNotBlank() && iceCallId != currentCall.callId) {
+                    Log.w(CALL_TAG, "Ignored call_ice callId mismatch current={currentCall.callId} got=iceCallId")
+                    return
+                }
+                if (currentCall.peerId != senderId) {
+                    Log.w(CALL_TAG, "Ignored call_ice from unexpected peer={senderId.take(8)}")
+                    return
+                }
+                val c = cand.optString("candidate").orEmpty().ifBlank { msg.content }
+                if (c.isNotBlank()) {
+                    webRtcManager.addIce(c, cand.optString("sdpMid", "0"), cand.optInt("sdpMLineIndex", 0), currentCall.callId)
+                }
             }
-            "call_reject", "call_end" -> {
+            "call_reject", "call_end", "call_cancel", "call_busy" -> {
                 if (isFromSelf) return
-                runCatching { webRtcManager.close() }
-                runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
-                _activeCall.value = null
-            }
-            "group_call_join" -> {
+                if (!markCallEventProcessed(msg.nostrEventId ?: (msg.id + ":" + msg.type))) return
+                val payload = runCatching { JSONObject(msg.content) }.getOrNull()
+                val signalCallId = payload?.optString("callId")?.trim().orEmpty()
+                val reason = payload?.optString("reason")?.trim().orEmpty().ifBlank { msg.content.trim() }
+                val currentCall = _activeCall.value
+                if (currentCall == null) {
+                    Log.i(CALL_TAG, "Ignored {msg.type} no active call from={senderId.take(8)} callId=signalCallId")
+                    com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication())
+                    return
+                }
+                if (signalCallId.isNotBlank() && currentCall.callId.isNotBlank() && signalCallId != currentCall.callId) {
+                    Log.w(CALL_TAG, "Ignored {msg.type} callId mismatch current={currentCall.callId} got=signalCallId")
+                    return
+                }
+                if (currentCall.peerId != senderId) {
+                    Log.w(CALL_TAG, "Ignored {msg.type} from unexpected peer={senderId.take(8)} expected={currentCall.peerId.take(8)}")
+                    return
+                }
+                Log.i(CALL_TAG, "Received {msg.type} callId={currentCall.callId} from={senderId.take(8)} reason=reason")
+                val msgText = when {
+                    msg.type == "call_busy" || reason == "busy" -> "Pengguna sedang sibuk."
+                    msg.type == "call_reject" && reason == "rejected" -> "Panggilan ditolak."
+                    reason == "timeout" -> "Panggilan tidak dijawab."
+                    else -> null
+                }
+                finishCall("ended", msgText)
+            }            "group_call_join" -> {
                 if (isFromSelf) return
                 val gid = msg.groupId ?: return
                 val active = _groupCall.value
@@ -2047,34 +2935,42 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 val isGroupMsg = isGlobalGroup || isNamedGroup
                 if (isGroupMsg) {
                     if (gid.isNullOrEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID) {
-                        val isNew = _groupMessages.value.none { it.id == msg.id }
-                        _groupMessages.update { current ->
-                            if (current.any { it.id == msg.id }) current else current + msg
-                        }
-                        if (isNew) notifyIncoming(msg, isGroup = true, groupName = "Randooom", notifType = "global")
-                        if (isNew) saveChatHistory()
-                    } else {
-                        val isNew = (_groupChatMessages.value[gid] ?: emptyList()).none { it.id == msg.id }
-                        _groupChatMessages.update { current ->
-                            val list = current[gid] ?: emptyList()
-                            if (list.any { it.id == msg.id }) current else current + (gid to (list + msg))
-                        }
+                        val isNew = addGlobalGroupMessage(msg)
                         if (isNew) {
-                            val gName = _chatGroups.value.firstOrNull { it.id == gid }?.name ?: "Grup"
+                            notifyIncoming(msg, isGroup = true, groupName = "Randooom", notifType = "global")
+                            saveChatHistory()
+                        }
+                    } else {
+                        val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                        if (target.isNotEmpty() && target != myId) return
+                        val group = _chatGroups.value.firstOrNull { it.id == gid }
+                        if (group == null) {
+                            Log.w("PeerViewModel", "Ignored group msg for unknown group=$gid from=${senderId.take(8)}")
+                            return
+                        }
+                        if (!group.memberIds.contains(senderId) && senderId != "system") {
+                            Log.w("PeerViewModel", "Ignored group msg from non-member sender=${senderId.take(8)} group=$gid")
+                            return
+                        }
+                        if (group.kickedMemberIds.contains(senderId)) {
+                            Log.w("PeerViewModel", "Ignored group msg from kicked sender=${senderId.take(8)} group=$gid")
+                            return
+                        }
+                        val isNew = addGroupChatMessage(gid, msg)
+                        if (isNew) {
+                            val gName = group.name.ifBlank { "Grup" }
                             notifyIncoming(msg, isGroup = true, groupName = gName)
                             saveGroupChatHistory()
                         }
                     }
                 } else {
                     // private image/video/ping
+                    val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                    if (target.isNotEmpty() && target != myId) return
                     val friendId = senderId
                     if (friendId.isEmpty()) return
                     val incoming = if (msg.type == "ping") msg.copy(msgStatus = "delivered") else msg
-                    val isNew = (_privateMessages.value[friendId] ?: emptyList()).none { it.id == incoming.id }
-                    _privateMessages.update { map ->
-                        val list = map[friendId] ?: emptyList()
-                        if (list.any { it.id == incoming.id }) map else map + (friendId to (list + incoming))
-                    }
+                    val isNew = addPrivateMessage(friendId, incoming)
                     if (isNew) {
                         notifyIncoming(incoming, isGroup = false)
                         saveChatHistory()
@@ -2088,13 +2984,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 if (isFromSelf) {
                     return
                 }
+                val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                if (target.isNotEmpty() && target != myId) return
                 val friendId = senderId
                 if (friendId.isEmpty()) return
-                val isNew = (_privateMessages.value[friendId] ?: emptyList()).none { it.id == msg.id }
-                _privateMessages.update { map ->
-                    val list = map[friendId] ?: emptyList()
-                    if (list.any { it.id == msg.id }) map else map + (friendId to (list + msg))
-                }
+                val isNew = addPrivateMessage(friendId, msg)
                 if (isNew) {
                     notifyIncoming(msg, isGroup = false)
                     saveChatHistory()

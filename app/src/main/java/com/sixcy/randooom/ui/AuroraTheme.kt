@@ -8,6 +8,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.sixcy.randooom.peer.OnlineStatusState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -355,12 +358,30 @@ fun AuroraPrimaryButton(
 }
 
 @Composable
-fun AuroraStatusDot(color: Color, modifier: Modifier = Modifier) {
+fun AuroraStatusDot(color: Color, modifier: Modifier = Modifier, contentDescription: String? = null) {
     Box(
         modifier = modifier
             .size(8.dp)
             .clip(CircleShape)
             .background(color)
+            .then(
+                if (contentDescription != null) {
+                    Modifier.semantics {
+                        this.contentDescription = contentDescription
+                    }
+                } else {
+                    Modifier
+                }
+            )
+    )
+}
+
+@Composable
+fun AuroraStatusDot(status: OnlineStatusState, modifier: Modifier = Modifier) {
+    AuroraStatusDot(
+        color = status.color,
+        modifier = modifier,
+        contentDescription = status.description
     )
 }
 

@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -12,6 +13,9 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -28,9 +32,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.IconButton
+import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -129,7 +144,21 @@ class MainActivity : AppCompatActivity() {
         pendingCallAction = null
         val audioOk = grants[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (audioOk) action?.invoke()
+        val cameraOk = grants[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+        when {
+            !audioOk -> {
+                Toast.makeText(this, "Izin mikrofon diperlukan untuk panggilan.", Toast.LENGTH_LONG).show()
+            }
+            action != null -> {
+                // Allow call to proceed even if camera denied (voice fallback handled by caller/UI), but warn.
+                if (!cameraOk && grants.containsKey(Manifest.permission.CAMERA)) {
+                    Toast.makeText(this, "Izin kamera ditolak. Panggilan video mungkin tanpa kamera.", Toast.LENGTH_LONG).show()
+                }
+                action.invoke()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -143,6 +172,18 @@ class MainActivity : AppCompatActivity() {
         com.sixcy.randooom.telecom.CallActionReceiver.onEnd = { viewModel.endCall() }
         setupBiometricLock()
         checkForAppUpdateInBackground(force = false)
+
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                ChatNotifications.isAppInForeground = true
+                viewModel.setAppForeground(true)
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                ChatNotifications.isAppInForeground = false
+                viewModel.setAppForeground(false)
+            }
+        })
 
         setContent {
             val prefs = getSharedPreferences("randooom_prefs", MODE_PRIVATE)
@@ -172,14 +213,14 @@ class MainActivity : AppCompatActivity() {
                         val chatGroups by viewModel.chatGroups.collectAsState()
                         val groupChatMessages by viewModel.groupChatMessages.collectAsState()
                         val peers by viewModel.peers.collectAsState()
-                        val privateMessagesMap by viewModel.privateMessages.collectAsState()
+                        val privateMessagesMap by viewModel.filteredPrivateMessages.collectAsState()
+                        val chatMetadata by viewModel.chatMetadata.collectAsState()
                         val archivedPrivateChatIds by viewModel.archivedPrivateChats.collectAsState()
                         val typingStatusMap by viewModel.typingStatus.collectAsState()
                         val isOnlineConnected by viewModel.isOnlineConnected.collectAsState()
                         val isP2pReady by viewModel.isP2pReady.collectAsState()
                         val nostrRelayCount by viewModel.nostrRelayCount.collectAsState()
                         val connectedPeerIds by viewModel.connectedPeerIds.collectAsState()
-                        val friendRequests by viewModel.friendRequests.collectAsState()
                         val onlineError by viewModel.onlineError.collectAsState()
                         val callError by viewModel.callError.collectAsState()
                         val blockedUserIds by viewModel.blockedUserIds.collectAsState()
@@ -207,7 +248,11 @@ class MainActivity : AppCompatActivity() {
                                 webRtcManager = viewModel.webRtcManager,
                                 onAccept = { ensureCallPermissions(call.isVideo) { viewModel.acceptIncomingCall() } },
                                 onReject = { viewModel.rejectIncomingCall() },
-                                onEnd = { viewModel.endCall() }
+                                onEnd = { viewModel.endCall() },
+                                onToggleMute = { viewModel.toggleCallMute() },
+                                onToggleSpeaker = { viewModel.toggleCallSpeaker() },
+                                onToggleCamera = { viewModel.toggleCallCamera() },
+                                onSwitchCamera = { viewModel.switchCallCamera() }
                             )
                         }
 
@@ -278,10 +323,7 @@ class MainActivity : AppCompatActivity() {
                                     groupChatMessages = groupChatMessages,
                                     peers = peers,
                                     privateMessages = privateMessagesMap,
-                                    friendRequests = friendRequests,
                                     initialTab = initialTab,
-                                    onAcceptRequest = { senderId -> viewModel.acceptFriendRequest(senderId) { _, _ -> } },
-                                    onRejectRequest = { senderId -> viewModel.rejectFriendRequest(senderId) { _, _ -> } },
                                     isOnlineConnected = isOnlineConnected,
                                     isP2pReady = isP2pReady,
                                     nostrRelayCount = nostrRelayCount,
@@ -313,7 +355,7 @@ class MainActivity : AppCompatActivity() {
                                         navController.navigate("group_chat/$groupId")
                                     },
                                     onAddFriend = { friendId ->
-                                        viewModel.sendFriendRequest(friendId) { _, _ -> }
+                                        viewModel.addFriend(friendId) { _, _ -> }
                                     },
                                     onOpenPrivateChat = { friend ->
                                         viewModel.connectToPeer(friend.id)
@@ -332,9 +374,11 @@ class MainActivity : AppCompatActivity() {
                                         }
                                     },
                                     archivedPrivateChatIds = archivedPrivateChatIds,
-                                    onArchivePrivateChat = { viewModel.archivePrivateChat(it) },
-                                    onUnarchivePrivateChat = { viewModel.unarchivePrivateChat(it) },
-                                    onDeletePrivateChat = { viewModel.clearPrivateChat(it) }
+                                    chatMetadata = chatMetadata,
+                                    onPinChat = { id, pin -> viewModel.pinPrivateChat(id, pin) },
+                                    onArchiveChat = { id, archive -> viewModel.archivePrivateChat(id, archive) },
+                                    onClearChat = { id -> viewModel.clearPrivateChat(id) },
+                                    onDeleteFriend = { id, alsoClear, cb -> viewModel.deleteFriend(id, alsoClear, cb) }
                                 )
                             }
 
@@ -363,8 +407,16 @@ class MainActivity : AppCompatActivity() {
 
                                 val activeGroupCall = groupCall?.takeIf { it.groupId == groupId }
                                 val isGroupAdmin = group?.isAdmin(currentUser?.id.orEmpty()) == true
-                                val memberNames = group?.memberIds?.map { id -> peers.firstOrNull { it.id == id }?.fullName ?: id } ?: emptyList()
-                                val addableMembers = peers.filter { it.isFriend && group?.memberIds?.contains(it.id) != true }.map { it.id to it.fullName }
+                                val friendIds = peers.filter { it.isFriend }.map { it.id }.toSet()
+                                val memberUsers = (group?.memberIds ?: emptyList()).map { id ->
+                                    peers.firstOrNull { it.id == id } ?: com.sixcy.randooom.peer.PeerUser(
+                                        id = id, username = "", fullName = id.take(8), statusMessage = "", isOnline = false,
+                                        isFriend = friendIds.contains(id)
+                                    )
+                                }
+                                val addableMembers = peers
+                                    .filter { it.isFriend && it.id !in (group?.memberIds ?: emptyList()) && it.id !in (group?.kickedMemberIds ?: emptyList()) }
+                                    .map { it.id to it.fullName }
                                 GroupChatScreen(
                                     currentUser = currentUser,
                                     messages = groupChatMessages[groupId] ?: emptyList(),
@@ -378,7 +430,7 @@ class MainActivity : AppCompatActivity() {
                                     groupCallLabel = activeGroupCall?.let { "Group call ${if (it.isVideo) "video" else "suara"} aktif" } ?: "",
                                     groupCallParticipants = activeGroupCall?.participants?.values?.toList() ?: emptyList(),
                                     groupCallSpeaking = activeGroupCall?.let { gc -> gc.speakingPeerIds.mapNotNull { id -> gc.participants[id] } } ?: emptyList(),
-                                    memberNames = memberNames,
+                                    memberUsers = memberUsers,
                                     canManageGroup = isGroupAdmin,
                                     addableMembers = addableMembers,
                                     onStartGroupAudioCall = { ensureCallPermissions(false) { viewModel.startGroupCall(groupId, false) } },
@@ -387,6 +439,8 @@ class MainActivity : AppCompatActivity() {
                                     onLeaveGroup = { viewModel.leaveGroup(groupId) { _, _ -> navController.popBackStack() } },
                                     onDeleteGroup = { viewModel.deleteGroup(groupId) { _, _ -> navController.popBackStack() } },
                                     onAddMember = { memberId -> viewModel.inviteToGroup(groupId, listOf(memberId)) { _, _ -> } },
+                                    onKickMember = { memberId -> viewModel.kickMemberFromGroup(groupId, memberId) { _, msg -> if (msg != null) android.widget.Toast.makeText(this@MainActivity, msg, android.widget.Toast.LENGTH_SHORT).show() } },
+                                    onAddFriend = { memberId -> viewModel.addFriend(memberId) { ok, msg -> android.widget.Toast.makeText(this@MainActivity, msg ?: if (ok) "Permintaan pertemanan dikirim" else "Gagal", android.widget.Toast.LENGTH_SHORT).show() } },
                                     onSendMessage = { text, replyId, replyName, replyContent ->
                                         viewModel.sendGroupChatMessage(groupId, text, replyId, replyName, replyContent)
                                     },
@@ -553,19 +607,25 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         ChatNotifications.isAppInForeground = true
-        viewModel.setOnlineStatus(true)
+        viewModel.setAppForeground(true)
         checkForAppUpdateInBackground(force = false)
     }
 
     override fun onStop() {
         ChatNotifications.isAppInForeground = false
-        // Jangan set offline saat keluar aplikasi (onStop), user tetap online di background / keep-alive service.
+        viewModel.setAppForeground(false)
         super.onStop()
     }
 
     private fun ensureCallPermissions(video: Boolean, onGranted: () -> Unit) {
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (video) needed += Manifest.permission.CAMERA
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            needed += Manifest.permission.BLUETOOTH_CONNECT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            needed += Manifest.permission.POST_NOTIFICATIONS
+        }
         val missing = needed.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
@@ -811,8 +871,27 @@ private fun CallOverlay(
     webRtcManager: com.sixcy.randooom.webrtc.NativeWebRtcCallManager,
     onAccept: () -> Unit,
     onReject: () -> Unit,
-    onEnd: () -> Unit
+    onEnd: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
+    onToggleCamera: () -> Unit,
+    onSwitchCamera: () -> Unit
 ) {
+    val context = LocalContext.current
+    val activity = context as? android.app.Activity
+
+    DisposableEffect(call.callId, call.isVideo, call.status) {
+        val window = activity?.window
+        if (call.isVideo && call.status in listOf("outgoing", "incoming", "connecting", "connected", "reconnecting")) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (call.isVideo) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
     Dialog(
         onDismissRequest = { /* keep call active */ },
         properties = DialogProperties(
@@ -821,96 +900,120 @@ private fun CallOverlay(
             dismissOnClickOutside = false
         )
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF101318))) {
             AndroidView(
                 factory = { ctx ->
                     org.webrtc.SurfaceViewRenderer(ctx).apply {
                         runCatching { init(webRtcManager.eglContext(), null) }
                         setMirror(false)
+                        setEnableHardwareScaler(true)
+                        setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FIT)
                         webRtcManager.attachRemoteRenderer(this)
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                onRelease = { view ->
+                    webRtcManager.detachRemoteRenderer(view)
+                    runCatching { view.clearImage() }
+                    runCatching { view.release() }
+                }
             )
+
             if (call.isVideo) {
                 AndroidView(
                     factory = { ctx ->
                         org.webrtc.SurfaceViewRenderer(ctx).apply {
                             runCatching { init(webRtcManager.eglContext(), null) }
-                            setMirror(true)
+                            setMirror(call.isFrontCamera)
+                            setEnableHardwareScaler(true)
                             setZOrderMediaOverlay(true)
+                            setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                             webRtcManager.attachLocalRenderer(this)
                         }
                     },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 24.dp, end = 16.dp)
-                        .size(width = 110.dp, height = 160.dp)
+                        .size(width = 110.dp, height = 160.dp),
+                    update = { view -> view.setMirror(call.isFrontCamera) },
+                    onRelease = { view ->
+                        webRtcManager.detachLocalRenderer(view)
+                        runCatching { view.clearImage() }
+                        runCatching { view.release() }
+                    }
                 )
             }
 
-            // Top info / controls overlay
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 36.dp, start = 20.dp, end = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val title = if (call.isVideo) "Video Call" else "Telepon"
+                val title = if (call.isVideo) "Video Call" else "Panggilan Suara"
                 val status = when (call.status) {
                     "incoming" -> "Panggilan masuk..."
                     "outgoing" -> "Memanggil..."
                     "connecting" -> "Menghubungkan..."
+                    "reconnecting" -> "Menyambungkan ulang..."
                     "connected" -> "Terhubung"
+                    "ended" -> "Panggilan berakhir"
+                    "failed" -> "Panggilan gagal"
                     else -> call.status
                 }
-                Text(text = title, color = Color.White)
+                Text(text = title, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = call.peerName.ifBlank { call.peerId },
-                    color = Color.White,
-                    maxLines = 1
-                )
+                Text(text = call.peerName.ifBlank { call.peerId.take(8) }, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = status, color = Color(0xFFB0BEC5), maxLines = 1)
+                Text(text = status, color = Color(0xFFB0BEC5), fontSize = 14.sp)
+                if (!call.errorMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(text = call.errorMessage, color = Color(0xFFFFCDD2), fontSize = 12.sp)
+                }
             }
 
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 36.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
+                    .padding(bottom = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (call.status == "incoming") {
-                    Button(
-                        onClick = onAccept,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF43A047))
-                    ) {
-                        Text("Terima")
+                if (call.status in listOf("outgoing", "connecting", "connected", "reconnecting")) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onToggleMute, modifier = Modifier.size(52.dp).background(Color(0x33FFFFFF), CircleShape)) {
+                            Icon(if (call.isMuted) Icons.Default.MicOff else Icons.Default.Mic, contentDescription = "Mute", tint = Color.White)
+                        }
+                        IconButton(onClick = onToggleSpeaker, modifier = Modifier.size(52.dp).background(Color(0x33FFFFFF), CircleShape)) {
+                            Icon(if (call.isSpeakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, contentDescription = "Speaker", tint = Color.White)
+                        }
+                        if (call.isVideo) {
+                            IconButton(onClick = onToggleCamera, modifier = Modifier.size(52.dp).background(Color(0x33FFFFFF), CircleShape)) {
+                                Icon(if (call.isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff, contentDescription = "Kamera", tint = Color.White)
+                            }
+                            IconButton(onClick = onSwitchCamera, modifier = Modifier.size(52.dp).background(Color(0x33FFFFFF), CircleShape)) {
+                                Icon(Icons.Default.Cameraswitch, contentDescription = "Ganti kamera", tint = Color.White)
+                            }
+                        }
                     }
-                    Button(
-                        onClick = onReject,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
-                    ) {
-                        Text("Tolak")
-                    }
-                } else {
-                    Button(
-                        onClick = onEnd,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
-                    ) {
-                        Text("Akhiri")
+                    Spacer(modifier = Modifier.height(18.dp))
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    if (call.status == "incoming") {
+                        Button(onClick = onAccept, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF43A047)), shape = RoundedCornerShape(28.dp)) {
+                            Text("Terima", color = Color.White)
+                        }
+                        Button(onClick = onReject, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935)), shape = RoundedCornerShape(28.dp)) {
+                            Text("Tolak", color = Color.White)
+                        }
+                    } else {
+                        Button(onClick = onEnd, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935)), shape = RoundedCornerShape(28.dp)) {
+                            Text("Akhiri", color = Color.White)
+                        }
                     }
                 }
             }
         }
     }
 }
-
-
-
-
-
-
-

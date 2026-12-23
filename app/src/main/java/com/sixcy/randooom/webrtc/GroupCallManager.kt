@@ -1,9 +1,11 @@
 ﻿package com.sixcy.randooom.webrtc
 
 import android.content.Context
-import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
-import android.media.audiofx.NoiseSuppressor
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.util.Log
 import org.json.JSONObject
 import org.webrtc.*
 
@@ -13,6 +15,8 @@ class GroupCallManager(
     private val onIce: (candidate: String, targetId: String, groupId: String) -> Unit,
     private val onSpeaking: (speaking: Boolean) -> Unit
 ) {
+    companion object { private const val TAG = "RandooomGroupCall" }
+    private val appContext = context.applicationContext
     private var factory: PeerConnectionFactory? = null
     private var eglBase: EglBase? = null
     private var localAudioSource: AudioSource? = null
@@ -24,6 +28,10 @@ class GroupCallManager(
     private val pcs = mutableMapOf<String, PeerConnection>()
     private val pendingIce = mutableMapOf<String, MutableList<IceCandidate>>()
     private val hasRemoteDesc = mutableMapOf<String, Boolean>()
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    private var previousSpeakerOn: Boolean = false
+    private var audioFocusGranted: Boolean = false
     var groupId: String = ""
         private set
     var video: Boolean = false
@@ -31,7 +39,7 @@ class GroupCallManager(
 
     fun init() {
         if (factory != null) return
-        val initOptions = PeerConnectionFactory.InitializationOptions.builder(context)
+        val initOptions = PeerConnectionFactory.InitializationOptions.builder(appContext)
             .setEnableInternalTracer(false)
             .createInitializationOptions()
         PeerConnectionFactory.initialize(initOptions)
@@ -46,7 +54,50 @@ class GroupCallManager(
         init()
         this.groupId = groupId
         this.video = video
+        prepareAudio(video)
         ensureLocalTracks(video)
+        Log.i(TAG, "start groupId=$groupId video=$video")
+    }
+
+    private fun prepareAudio(video: Boolean) {
+        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        previousAudioMode = audioManager.mode
+        previousSpeakerOn = audioManager.isSpeakerphoneOn
+        if (!audioFocusGranted) {
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build())
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                audioFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
+            audioFocusGranted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        audioManager.isSpeakerphoneOn = video
+    }
+
+    private fun restoreAudio() {
+        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching { audioManager.isSpeakerphoneOn = previousSpeakerOn }
+        runCatching { audioManager.mode = previousAudioMode }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        }
+        audioFocusRequest = null
+        audioFocusGranted = false
     }
 
     private fun ensureLocalTracks(video: Boolean) {
@@ -59,26 +110,29 @@ class GroupCallManager(
             val capturer = createCameraCapturer() ?: return
             videoCapturer = capturer
             localVideoSource = factory?.createVideoSource(capturer.isScreencast)
-            surfaceTextureHelper = SurfaceTextureHelper.create("GCapture", eglBase?.eglBaseContext)
-            capturer.initialize(surfaceTextureHelper, context, localVideoSource?.capturerObserver)
-            capturer.startCapture(320, 240, 15)
+            val base = eglBase ?: return
+            surfaceTextureHelper = SurfaceTextureHelper.create("GCapture", base.eglBaseContext)
+            capturer.initialize(surfaceTextureHelper, appContext, localVideoSource?.capturerObserver)
+            runCatching { capturer.startCapture(320, 240, 15) }
             localVideoTrack = factory?.createVideoTrack("GVIDEO", localVideoSource)
+            localVideoTrack?.setEnabled(true)
         }
     }
 
     private fun createCameraCapturer(): CameraVideoCapturer? {
-        val enumerator = Camera2Enumerator(context)
+        val enumerator = runCatching { Camera2Enumerator(appContext) }.getOrNull() ?: return null
         val names = enumerator.deviceNames
         names.firstOrNull { enumerator.isFrontFacing(it) }?.let { return enumerator.createCapturer(it, null) }
         names.firstOrNull { enumerator.isBackFacing(it) }?.let { return enumerator.createCapturer(it, null) }
-        return null
+        return names.firstOrNull()?.let { enumerator.createCapturer(it, null) }
     }
 
     private fun iceServers() = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder("stun:global.stun.twilio.com:3478?transport=udp").createIceServer(),
         PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80").setUsername("openrelayproject").setPassword("openrelayproject").createIceServer(),
-        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443").setUsername("openrelayproject").setPassword("openrelayproject").createIceServer()
+        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443").setUsername("openrelayproject").setPassword("openrelayproject").createIceServer(),
+        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp").setUsername("openrelayproject").setPassword("openrelayproject").createIceServer()
     )
 
     private fun pcFor(peerId: String): PeerConnection {
@@ -90,7 +144,7 @@ class GroupCallManager(
         val pc = factory!!.createPeerConnection(config, object : PeerConnection.Observer {
             override fun onIceCandidate(candidate: IceCandidate) {
                 val json = JSONObject().apply {
-                    put("sdpMid", candidate.sdpMid)
+                    put("sdpMid", candidate.sdpMid ?: "")
                     put("sdpMLineIndex", candidate.sdpMLineIndex)
                     put("candidate", candidate.sdp)
                 }.toString()
@@ -99,10 +153,11 @@ class GroupCallManager(
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
                 val track = receiver?.track()
                 if (track is AudioTrack) track.setEnabled(true)
+                if (track is VideoTrack) track.setEnabled(true)
             }
-            override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {}
+            override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) { Log.i(TAG, "pc[$peerId] state=$newState") }
             override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
-            override fun onIceConnectionChange(p0: PeerConnection.IceConnectionState?) {}
+            override fun onIceConnectionChange(p0: PeerConnection.IceConnectionState?) { Log.i(TAG, "pc[$peerId] ice=$p0") }
             override fun onIceConnectionReceivingChange(p0: Boolean) {}
             override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
             override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
@@ -175,8 +230,9 @@ class GroupCallManager(
     }
 
     fun removePeer(peerId: String) {
-        runCatching { pcs.remove(peerId)?.close() }
-        runCatching { pcs.remove(peerId)?.dispose() }
+        val pc = pcs.remove(peerId)
+        runCatching { pc?.close() }
+        runCatching { pc?.dispose() }
         pendingIce.remove(peerId)
         hasRemoteDesc.remove(peerId)
     }
@@ -190,9 +246,11 @@ class GroupCallManager(
         runCatching { localVideoTrack?.dispose() }
         runCatching { localAudioSource?.dispose() }
         runCatching { localVideoSource?.dispose() }
+        restoreAudio()
         videoCapturer = null; surfaceTextureHelper = null
         localAudioTrack = null; localVideoTrack = null
         localAudioSource = null; localVideoSource = null
         groupId = ""; video = false
+        Log.i(TAG, "closed")
     }
 }

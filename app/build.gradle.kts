@@ -11,8 +11,8 @@ android {
         applicationId = "com.sixcy.randooom"
         minSdk = 26
         targetSdk = 37
-        versionCode = 13
-        versionName = "2.1.5"
+        versionCode = 17
+        versionName = "2.1.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -28,12 +28,12 @@ android {
 
     buildTypes {
         debug {
-            // Tag lama global chat: randooom-v3 (jangan dipakai lagi untuk chat global; simpan untuk rollback/manual debug)
-            buildConfigField("String", "GLOBAL_CHAT_TAG", "\"randooom-v3-dev\"")
+            // Tag lama global chat: randooom-v3-dev / randooom-v3-v2 (jangan dipakai lagi untuk chat global; simpan untuk rollback/manual debug)
+            buildConfigField("String", "GLOBAL_CHAT_TAG", "\"randooom-v4\"")
         }
         release {
-            // Tag lama global chat: randooom-v3 (jangan dipakai lagi untuk chat global; simpan untuk rollback/manual debug)
-            buildConfigField("String", "GLOBAL_CHAT_TAG", "\"randooom-v3-v2\"")
+            // Tag lama global chat: randooom-v3-dev / randooom-v3-v2 (jangan dipakai lagi untuk chat global; simpan untuk rollback/manual debug)
+            buildConfigField("String", "GLOBAL_CHAT_TAG", "\"randooom-v4\"")
             signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
@@ -64,6 +64,7 @@ dependencies {
     implementation(libs.material)
 
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)

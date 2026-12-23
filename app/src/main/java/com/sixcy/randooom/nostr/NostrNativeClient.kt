@@ -177,14 +177,14 @@ class NostrNativeClient(
                     if (waiter != null && !waiter.isCompleted) {
                         waiter.complete(RelayOkResult(accepted = accepted, message = message))
                     }
-                    Log.d("NostrNativeClient", "OK $relay accepted=$accepted")
+                    Log.i("NostrNativeClient", "RELAY ACK (OK) from $relay: eventId=$eventId accepted=$accepted msg=$message")
                 }
                 "EOSE" -> {
                     // Biarkan timeout yang menyelesaikan agar event dari relay lain tetap terkumpul.
                     val subId = arr.optString(1, "")
                     queryCollectors[subId] ?: return
                 }
-                "NOTICE" -> Log.w("NostrNativeClient", "NOTICE $relay: ${arr.optString(1)}")
+                "NOTICE" -> Log.w("NostrNativeClient", "RELAY NOTICE from $relay: ${arr.optString(1)}")
             }
         } catch (e: Exception) {
             Log.w("NostrNativeClient", "Bad message: ${e.message}")
@@ -209,16 +209,24 @@ class NostrNativeClient(
 
     fun publish(eventJson: JSONObject) {
         val msg = JSONArray().put("EVENT").put(eventJson).toString()
+        val eventId = eventJson.optString("id", "")
+        val kind = eventJson.optInt("kind", 0)
         var sent = false
         sockets.forEach { (url, ws) ->
             if (connected.contains(url)) {
                 val ok = runCatching { ws.send(msg) }.getOrDefault(false)
-                if (ok) sent = true
+                if (ok) {
+                    sent = true
+                    Log.i("NostrNativeClient", "Published event kind=$kind id=$eventId to relay=$url")
+                } else {
+                    Log.w("NostrNativeClient", "Failed publishing event kind=$kind id=$eventId to relay=$url")
+                }
             }
         }
         if (!sent) {
             pendingPublishes.add(msg)
             while (pendingPublishes.size > 200) pendingPublishes.removeAt(0)
+            Log.w("NostrNativeClient", "No connected relays; queued event kind=$kind id=$eventId (connectedCount=${connected.size})")
             if (connected.isEmpty()) relays.forEach { connectRelay(it) }
         }
     }

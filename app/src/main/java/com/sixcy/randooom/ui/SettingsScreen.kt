@@ -883,6 +883,28 @@ private fun AppSettings(
         }
     }
 
+    SectionHeader("Tentang")
+    SettingsGroup {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(
+                text = "Randooom adalah aplikasi chat peer-to-peer berbasis Nostr untuk ngobrol privat, grup, dan berbagi momen dengan teman.",
+                fontSize = 13.sp,
+                color = AuroraColors.Muted
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Text("Dev. Sixcy", fontSize = 14.sp, color = AuroraColors.Ink, fontWeight = FontWeight.Medium)
+            Spacer(modifier = Modifier.height(12.dp))
+            Text("Special Thanks :", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("- Allah SWT", fontSize = 13.sp, color = AuroraColors.Ink)
+            Text("- Huq Sakamara (Cenly)", fontSize = 13.sp, color = AuroraColors.Ink)
+            Text("- Tasya", fontSize = 13.sp, color = AuroraColors.Ink)
+            Text("- Slamet", fontSize = 13.sp, color = AuroraColors.Ink)
+            Text("- AlyBeyy", fontSize = 13.sp, color = AuroraColors.Ink)
+            Text("- Dan Teman-Teman Yang Tidak Bisa Ku Sebut Semua", fontSize = 13.sp, color = AuroraColors.Ink)
+        }
+    }
+
     if (showUpdateDialog) {
         AlertDialog(
             onDismissRequest = { if (!isDownloadingUpdate) showUpdateDialog = false },

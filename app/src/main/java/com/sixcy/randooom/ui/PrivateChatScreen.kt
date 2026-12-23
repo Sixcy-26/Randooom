@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sixcy.randooom.peer.PeerMessage
 import com.sixcy.randooom.peer.PeerUser
+import com.sixcy.randooom.peer.OnlineStatusState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -313,11 +314,18 @@ fun PrivateChatScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val statusState = friend.resolveOnlineState(isRelayConnected = true)
+                        val finalStatus = if (isDirectP2pConnected && statusState == OnlineStatusState.OFFLINE) {
+                            OnlineStatusState.ONLINE_FOREGROUND
+                        } else {
+                            statusState
+                        }
                         UserAvatar(
                             name = friend.fullName,
                             photoBase64 = friend.photoBase64,
                             size = 36.dp,
-                            fontSize = 14.sp
+                            fontSize = 14.sp,
+                            onlineStatus = finalStatus
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
@@ -327,20 +335,18 @@ fun PrivateChatScreen(
                                 fontSize = 16.sp,
                                 color = AuroraColors.HeaderInk
                             )
-                            val isOnlineNostr = friend.isOnline || isDirectP2pConnected
+                            val subtitleText = when {
+                                isTyping -> "Sedang mengetik..."
+                                else -> "${finalStatus.label} • \"${friend.statusMessage}\""
+                            }
+                            val subtitleColor = when {
+                                isTyping -> Color(0xFFFF9800)
+                                else -> finalStatus.color
+                            }
                             Text(
-                                text = when {
-                                    isTyping -> "Sedang mengetik..."
-                                    isOnlineNostr -> "Online • \"${friend.statusMessage}\""
-                                    else -> "Offline • \"${friend.statusMessage}\""
-                                },
+                                text = subtitleText,
                                 fontSize = 10.sp,
-                                color = when {
-                                    isTyping -> Color(0xFFFF9800)
-                                    isDirectP2pConnected -> Color(0xFF4CAF50) // Hijau: Nostr + WebRTC
-                                    isOnlineNostr -> Color(0xFF2196F3)       // Biru: Online Nostr
-                                    else -> Color.Gray                       // Abu: Offline
-                                }
+                                color = subtitleColor
                             )
                         }
                     }
