@@ -3,6 +3,8 @@ package com.sixcy.randooom.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -70,16 +72,17 @@ fun UserAvatar(
         }
 
         if (onlineStatus != null) {
-            val dotSize = (size * 0.28f).coerceAtLeast(8.dp)
+            val dotSize = (size * 0.24f).coerceAtLeast(7.dp)
+            val stroke = 1.5.dp
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .size(dotSize)
                     .clip(CircleShape)
                     .background(onlineStatus.color)
-                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .border(stroke, MaterialTheme.colorScheme.surface, CircleShape)
                     .semantics {
-                        contentDescription = onlineStatus.description
+                        contentDescription = "Status: ${onlineStatus.label}"
                     }
             )
         }

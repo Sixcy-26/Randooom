@@ -254,6 +254,10 @@ private fun AccountSettings(
     }
 
     Spacer(modifier = Modifier.height(14.dp))
+    SectionHeader("Google Drive Auto-Backup & Enkripsi v2")
+    GoogleDriveBackupSection()
+
+    Spacer(modifier = Modifier.height(14.dp))
     SectionHeader("Keamanan Akun")
     AccountSecuritySection(
         onCreateEncryptedBackup = onCreateEncryptedBackup,

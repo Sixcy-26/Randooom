@@ -19,11 +19,54 @@ data class PeerMessage(
     val replyToName: String? = null,
     val replyToContent: String? = null,
     val reactions: Map<String, String> = emptyMap(), // userId -> emoji
-    val nostrEventId: String? = null
+    val nostrEventId: String? = null,
+    val outgoingMediaState: String? = null, // UPLOADING, SENDING_EVENT, SENT, FAILED_UPLOAD, FAILED_SEND
+    val uploadedUrl: String? = null,
+    val localMediaPath: String? = null,
+    val mediaError: String? = null,
+    val isDeleted: Boolean = false,
+    val mentions: List<String> = emptyList() // pubkey hex lowercase (stable mention refs)
 ) {
-    fun toWireJson(secret: String = EncryptionHelper.DEFAULT_SECRET): String = toJson(secret)
+    fun isOutgoingMediaFor(userId: String): Boolean = senderId.equals(userId, true) && (type == "image" || type == "video")
 
-    fun toJson(secret: String = EncryptionHelper.DEFAULT_SECRET): String {
+    /**
+     * Wire format for Nostr publish. MUST NOT include local-only fields
+     * (localMediaPath/uploadedUrl/mediaError/outgoingMediaState) to avoid leaking
+     * device-local paths or sender-local state to relays/receivers.
+     */
+    fun toWireJson(secret: String = EncryptionHelper.DEFAULT_SECRET, encryptFn: ((String) -> String)? = null): String {
+        val enc: (String) -> String = encryptFn ?: { EncryptionHelper.encrypt(it, secret) }
+        val json = JSONObject()
+        json.put("id", id)
+        json.put("type", type)
+        json.put("senderId", senderId)
+        json.put("senderName", senderName)
+        json.put("senderUsername", senderUsername)
+        if (targetId != null) json.put("targetId", targetId)
+        if (groupId != null) json.put("groupId", groupId)
+        json.put("content", if (content.isBlank()) content else enc(content))
+        json.put("timestamp", timestamp)
+        json.put("msgStatus", msgStatus)
+        json.put("isTyping", isTyping)
+        if (replyToId != null) json.put("replyToId", replyToId)
+        if (replyToName != null) json.put("replyToName", replyToName)
+        if (replyToContent != null) json.put("replyToContent", if (replyToContent.isBlank()) replyToContent else enc(replyToContent))
+        if (reactions.isNotEmpty()) {
+            val r = JSONObject()
+            reactions.forEach { (k, v) -> r.put(k, v) }
+            json.put("reactions", r)
+        }
+        if (!nostrEventId.isNullOrBlank()) json.put("nostrEventId", nostrEventId)
+        if (mentions.isNotEmpty()) {
+            val arr = org.json.JSONArray()
+            mentions.map { it.trim().lowercase() }.filter { it.matches(Regex("^[0-9a-f]{64}$")) }.distinct().forEach { arr.put(it) }
+            if (arr.length() > 0) json.put("mentions", arr)
+        }
+        return json.toString()
+    }
+
+    fun toJson(secret: String = EncryptionHelper.DEFAULT_SECRET, encryptFn: ((String) -> String)? = null): String {
+        val enc: (String) -> String = encryptFn ?: { EncryptionHelper.encrypt(it, secret) }
         val json = JSONObject()
         json.put("id", id)
         json.put("type", type)
@@ -36,30 +79,40 @@ data class PeerMessage(
         if (groupId != null) {
             json.put("groupId", groupId)
         }
-        json.put("content", EncryptionHelper.encrypt(content, secret))
+        json.put("content", if (content.isBlank()) content else enc(content))
         json.put("timestamp", timestamp)
         json.put("msgStatus", msgStatus)
         json.put("isTyping", isTyping)
         if (replyToId != null) json.put("replyToId", replyToId)
         if (replyToName != null) json.put("replyToName", replyToName)
-        if (replyToContent != null) json.put("replyToContent", EncryptionHelper.encrypt(replyToContent, secret))
+        if (replyToContent != null) json.put("replyToContent", if (replyToContent.isBlank()) replyToContent else enc(replyToContent))
         if (reactions.isNotEmpty()) {
             val r = JSONObject()
             reactions.forEach { (k, v) -> r.put(k, v) }
             json.put("reactions", r)
         }
         if (!nostrEventId.isNullOrBlank()) json.put("nostrEventId", nostrEventId)
+        if (!outgoingMediaState.isNullOrBlank()) json.put("outgoingMediaState", outgoingMediaState)
+        if (!uploadedUrl.isNullOrBlank()) json.put("uploadedUrl", uploadedUrl)
+        if (!localMediaPath.isNullOrBlank()) json.put("localMediaPath", localMediaPath)
+        if (!mediaError.isNullOrBlank()) json.put("mediaError", mediaError)
+        if (mentions.isNotEmpty()) {
+            val arr = org.json.JSONArray()
+            mentions.map { it.trim().lowercase() }.filter { it.matches(Regex("^[0-9a-f]{64}$")) }.distinct().forEach { arr.put(it) }
+            if (arr.length() > 0) json.put("mentions", arr)
+        }
         return json.toString()
     }
 
-    fun toMap(secret: String = EncryptionHelper.DEFAULT_SECRET): Map<String, Any?> {
+    fun toMap(secret: String = EncryptionHelper.DEFAULT_SECRET, encryptFn: ((String) -> String)? = null): Map<String, Any?> {
+        val enc: (String) -> String = encryptFn ?: { EncryptionHelper.encrypt(it, secret) }
         val map = mutableMapOf<String, Any?>(
             "id" to id,
             "type" to type,
             "senderId" to senderId,
             "senderName" to senderName,
             "senderUsername" to senderUsername,
-            "content" to EncryptionHelper.encrypt(content, secret),
+            "content" to if (content.isBlank()) content else enc(content),
             "timestamp" to timestamp,
             "msgStatus" to msgStatus,
             "isTyping" to isTyping
@@ -68,9 +121,14 @@ data class PeerMessage(
         if (groupId != null) map["groupId"] = groupId
         if (replyToId != null) map["replyToId"] = replyToId
         if (replyToName != null) map["replyToName"] = replyToName
-        if (replyToContent != null) map["replyToContent"] = EncryptionHelper.encrypt(replyToContent, secret)
+        if (replyToContent != null) map["replyToContent"] = if (replyToContent.isBlank()) replyToContent else enc(replyToContent)
         if (reactions.isNotEmpty()) map["reactions"] = reactions
         if (!nostrEventId.isNullOrBlank()) map["nostrEventId"] = nostrEventId
+        if (!outgoingMediaState.isNullOrBlank()) map["outgoingMediaState"] = outgoingMediaState
+        if (!uploadedUrl.isNullOrBlank()) map["uploadedUrl"] = uploadedUrl
+        if (!localMediaPath.isNullOrBlank()) map["localMediaPath"] = localMediaPath
+        if (!mediaError.isNullOrBlank()) map["mediaError"] = mediaError
+        if (mentions.isNotEmpty()) map["mentions"] = mentions.map { it.trim().lowercase() }.filter { it.matches(Regex("^[0-9a-f]{64}$")) }.distinct()
         return map
     }
 
@@ -83,7 +141,7 @@ data class PeerMessage(
                 .joinToString("__")
         }
 
-        fun fromMap(data: Map<String, Any?>, fallbackId: String = "", secret: String = EncryptionHelper.DEFAULT_SECRET): PeerMessage {
+        fun fromMap(data: Map<String, Any?>, fallbackId: String = "", secret: String = EncryptionHelper.DEFAULT_SECRET, decryptFn: ((String) -> String)? = null): PeerMessage {
             val idValue = (data["id"] as? String)?.takeIf { it.isNotEmpty() }
                 ?: fallbackId.takeIf { it.isNotEmpty() }
                 ?: UUID.randomUUID().toString()
@@ -96,6 +154,12 @@ data class PeerMessage(
                     if (key.isNotEmpty() && value.isNotEmpty()) reactions[key] = value
                 }
                 is String -> {}
+            }
+            val mentions = mutableListOf<String>()
+            when (val rawMentions = data["mentions"]) {
+                is List<*> -> rawMentions.forEach { v -> (v?.toString() ?: "").trim().lowercase().takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }?.let { mentions.add(it) } }
+                is String -> rawMentions.split(",", " ").forEach { v -> v.trim().lowercase().takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }?.let { mentions.add(it) } }
+                is org.json.JSONArray -> { for (i in 0 until rawMentions.length()) { val v = rawMentions.optString(i,"").trim().lowercase(); if (v.matches(Regex("^[0-9a-f]{64}$"))) mentions.add(v) } }
             }
             val rawContent = data["content"] as? String ?: data["text"] as? String ?: ""
             val rawReplyContent = data["replyToContent"] as? String
@@ -133,11 +197,16 @@ data class PeerMessage(
                 replyToName = data["replyToName"] as? String,
                 replyToContent = rawReplyContent?.let { EncryptionHelper.decryptAuto(it, activeSecret) },
                 reactions = reactions,
-                nostrEventId = (data["nostrEventId"] as? String)?.takeIf { it.isNotBlank() }
+                nostrEventId = (data["nostrEventId"] as? String)?.takeIf { it.isNotBlank() },
+                outgoingMediaState = (data["outgoingMediaState"] as? String)?.takeIf { it.isNotBlank() },
+                uploadedUrl = (data["uploadedUrl"] as? String)?.takeIf { it.isNotBlank() },
+                localMediaPath = (data["localMediaPath"] as? String)?.takeIf { it.isNotBlank() },
+                mediaError = (data["mediaError"] as? String)?.takeIf { it.isNotBlank() },
+                mentions = mentions.distinct()
             )
         }
 
-        fun parseJson(jsonStr: String, secret: String = EncryptionHelper.DEFAULT_SECRET): PeerMessage? {
+        fun parseJson(jsonStr: String, secret: String = EncryptionHelper.DEFAULT_SECRET, decryptFn: ((String) -> String)? = null): PeerMessage? {
             return try {
                 val json = JSONObject(jsonStr)
                 val reactions = mutableMapOf<String, String>()
@@ -148,6 +217,14 @@ data class PeerMessage(
                         val k = keys.next()
                         val v = reactionsObj.optString(k, "")
                         if (k.isNotBlank() && v.isNotBlank()) reactions[k] = v
+                    }
+                }
+                val mentions = mutableListOf<String>()
+                val mentionsArr = json.optJSONArray("mentions")
+                if (mentionsArr != null) {
+                    for (i in 0 until mentionsArr.length()) {
+                        val v = mentionsArr.optString(i, "").trim().lowercase()
+                        if (v.matches(Regex("^[0-9a-f]{64}$"))) mentions.add(v)
                     }
                 }
                 val rawContent = json.optString("content", json.optString("text", ""))
@@ -180,7 +257,12 @@ data class PeerMessage(
                     replyToName = if (json.has("replyToName") && !json.isNull("replyToName")) json.getString("replyToName") else null,
                     replyToContent = rawReplyContent?.let { EncryptionHelper.decryptAuto(it, activeSecret) },
                     reactions = reactions,
-                    nostrEventId = json.optString("nostrEventId", "").takeIf { it.isNotBlank() }
+                    nostrEventId = json.optString("nostrEventId", "").takeIf { it.isNotBlank() },
+                    outgoingMediaState = json.optString("outgoingMediaState", "").takeIf { it.isNotBlank() },
+                    uploadedUrl = json.optString("uploadedUrl", "").takeIf { it.isNotBlank() },
+                    localMediaPath = json.optString("localMediaPath", "").takeIf { it.isNotBlank() },
+                    mediaError = json.optString("mediaError", "").takeIf { it.isNotBlank() },
+                    mentions = mentions.distinct()
                 )
             } catch (_: Exception) {
                 null

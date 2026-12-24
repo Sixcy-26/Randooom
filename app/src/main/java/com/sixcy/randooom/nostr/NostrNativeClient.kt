@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.nostr
+package com.sixcy.randooom.nostr
 
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
@@ -56,10 +56,23 @@ class NostrNativeClient(
     private val reconnecting = ConcurrentHashMap.newKeySet<String>()
     private val okWaiters = ConcurrentHashMap<String, CompletableDeferred<RelayOkResult>>()
     private val queryCollectors = ConcurrentHashMap<String, QueryCollector>()
+    private val diagEventLabels = ConcurrentHashMap<String, String>()
     @Volatile private var closed = false
 
     fun addListener(listener: Listener) { listeners.add(listener) }
     fun removeListener(listener: Listener) { listeners.remove(listener) }
+
+    fun markDiagnosticEvent(eventId: String?, label: String) {
+        val id = eventId?.trim().orEmpty()
+        if (id.isEmpty()) return
+        diagEventLabels[id] = label
+        // prevent unbounded growth
+        if (diagEventLabels.size > 500) {
+            val it = diagEventLabels.keys.iterator()
+            var n = 0
+            while (it.hasNext() && n < 100) { it.next(); it.remove(); n++ }
+        }
+    }
 
     fun connect() {
         closed = false
@@ -177,6 +190,11 @@ class NostrNativeClient(
                     if (waiter != null && !waiter.isCompleted) {
                         waiter.complete(RelayOkResult(accepted = accepted, message = message))
                     }
+                    val diagLabel = diagEventLabels.remove(eventId)
+                    if (diagLabel != null) {
+                        val levelMsg = "[RELAY_ACK] type=$diagLabel relay=$relay eventId=${eventId.take(12)} accepted=$accepted msg=$message"
+                        if (accepted) Log.i("NostrRelay", levelMsg) else Log.w("NostrRelay", levelMsg)
+                    }
                     Log.i("NostrNativeClient", "RELAY ACK (OK) from $relay: eventId=$eventId accepted=$accepted msg=$message")
                 }
                 "EOSE" -> {
@@ -184,7 +202,11 @@ class NostrNativeClient(
                     val subId = arr.optString(1, "")
                     queryCollectors[subId] ?: return
                 }
-                "NOTICE" -> Log.w("NostrNativeClient", "RELAY NOTICE from $relay: ${arr.optString(1)}")
+                "NOTICE" -> {
+                    val msg = arr.optString(1)
+                    Log.w("NostrRelay", "[RELAY_NOTICE] relay=$relay msg=$msg")
+                    Log.w("NostrNativeClient", "RELAY NOTICE from $relay: $msg")
+                }
             }
         } catch (e: Exception) {
             Log.w("NostrNativeClient", "Bad message: ${e.message}")
@@ -316,7 +338,15 @@ class NostrNativeClient(
     fun hasConnectedRelay(): Boolean = connected.isNotEmpty()
     fun connectedCount(): Int = connected.size
 
-    fun close() {
+    fun resetForAccountSwitch() {
+        // Must be called during logout/account switch to prevent old account subs/events leaking.
+        subscriptions.clear()
+        pendingPublishes.clear()
+        diagEventLabels.clear()
+        Log.i("NostrNativeClient", "resetForAccountSwitch: cleared subs/pendingPublishes/diag labels")
+    }
+
+    fun close(clearQueues: Boolean = false) {
         closed = true
         okWaiters.values.forEach { if (!it.isCompleted) it.complete(RelayOkResult(false, "Klien ditutup.", sendFailed = true)) }
         okWaiters.clear()
@@ -326,6 +356,7 @@ class NostrNativeClient(
         sockets.clear()
         connected.clear()
         reconnecting.clear()
+        if (clearQueues) resetForAccountSwitch()
     }
 }
 

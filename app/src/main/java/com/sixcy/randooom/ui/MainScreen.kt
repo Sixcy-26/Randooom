@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -259,18 +260,22 @@ fun MainScreen(
     onCreateGroup: (String, List<String>, (Boolean, String?) -> Unit) -> Unit,
     onInviteToGroup: (String, List<String>, (Boolean, String?) -> Unit) -> Unit,
     onOpenGroup: (String) -> Unit,
+    onOpenRandomChat: () -> Unit = {},
     onAddFriend: (String) -> Unit,
     onOpenPrivateChat: (PeerUser) -> Unit,
     onOpenSettings: () -> Unit,
     onUpdateStatus: (String) -> Unit,
     onLogout: () -> Unit,
     onClearGlobalChat: () -> Unit = {},
+    onRetryGlobalMedia: (String) -> Unit = {},
     archivedPrivateChatIds: Set<String> = emptySet(),
     chatMetadata: Map<String, ChatThreadMetadata> = emptyMap(),
     onPinChat: (String, Boolean) -> Unit = { _, _ -> },
     onArchiveChat: (String, Boolean) -> Unit = { _, _ -> },
     onClearChat: (String) -> Unit = {},
     onDeleteFriend: (String, Boolean, (Boolean, String?) -> Unit) -> Unit = { _, _, _ -> },
+    onOpenProfile: (String) -> Unit = {},
+    mentionCandidates: List<MentionCandidate> = emptyList(),
     initialTab: Int = 2
 ) {
     var selectedTab by remember { mutableIntStateOf(initialTab) }
@@ -284,25 +289,22 @@ fun MainScreen(
         }
     }
 
+    val notifContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(selectedTab) {
         if (selectedTab == 2) {
-            com.sixcy.randooom.notif.ChatNotifications.activeChatType = "global"
-            com.sixcy.randooom.notif.ChatNotifications.activeChatId = com.sixcy.randooom.peer.PeerMessage.GLOBAL_GROUP_ID
-        } else if (com.sixcy.randooom.notif.ChatNotifications.activeChatType == "global") {
-            com.sixcy.randooom.notif.ChatNotifications.activeChatType = null
-            com.sixcy.randooom.notif.ChatNotifications.activeChatId = null
+            com.sixcy.randooom.notif.ChatNotifications.onEnterChatRoom(notifContext, "global", com.sixcy.randooom.peer.PeerMessage.GLOBAL_GROUP_ID)
+        } else {
+            com.sixcy.randooom.notif.ChatNotifications.onLeaveChatRoom(notifContext, "global", com.sixcy.randooom.peer.PeerMessage.GLOBAL_GROUP_ID)
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            if (com.sixcy.randooom.notif.ChatNotifications.activeChatType == "global") {
-                com.sixcy.randooom.notif.ChatNotifications.activeChatType = null
-                com.sixcy.randooom.notif.ChatNotifications.activeChatId = null
-            }
+            com.sixcy.randooom.notif.ChatNotifications.onLeaveChatRoom(notifContext, "global", com.sixcy.randooom.peer.PeerMessage.GLOBAL_GROUP_ID)
         }
     }
 
+    val imeVisible = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -324,11 +326,15 @@ fun MainScreen(
                             } else {
                                 statusState
                             }
-                            AuroraStatusDot(status = finalStatus)
-                            Spacer(modifier = Modifier.width(4.dp))
+                            StackedPresenceIndicator(
+                                status = finalStatus,
+                                compact = true
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "${finalStatus.label} (${connectedPeerIds.size})",
+                                text = finalStatus.label,
                                 fontSize = 10.sp,
+                                lineHeight = 12.sp,
                                 maxLines = 1,
                                 color = AuroraColors.HeaderInk.copy(alpha = 0.85f)
                             )
@@ -364,10 +370,12 @@ fun MainScreen(
             )
         },
         bottomBar = {
-            AuroraBottomDock(
-                selectedTab = selectedTab,
-                onTabSelected = { selectedTab = it }
-            )
+            if (!imeVisible) {
+                AuroraBottomDock(
+                    selectedTab = selectedTab,
+                    onTabSelected = { selectedTab = it }
+                )
+            }
         }
     ) { padding ->
         Box(
@@ -411,11 +419,16 @@ fun MainScreen(
                         .distinct()
                         .count() + if (isOnlineConnected) 1 else 0,
                     senderPhotos = peers.associateBy({ it.id }, { it.photoBase64 }),
+                    resolveName = { pk -> peers.firstOrNull { it.id.equals(pk, true) }?.let { u -> u.fullName.ifBlank { u.username } } ?: pk.take(10) },
+                    resolveUsername = { pk -> peers.firstOrNull { it.id.equals(pk, true) }?.username.orEmpty() },
+                    mentionCandidates = mentionCandidates.ifEmpty { peers.map { peerToMentionCandidate(it) } },
+                    onOpenProfile = onOpenProfile,
                     onSendMessage = onSendGroupMessage,
                     onSendPing = onSendGroupPing,
                     onSendAttachment = onSendGroupAttachment,
                     onSendReaction = onSendGroupReaction,
                     isOnlineConnected = isOnlineConnected,
+                    onRetryMedia = onRetryGlobalMedia,
                     onClearChat = onClearGlobalChat
                 )
                 3 -> ChatGroupsScreen(
@@ -426,6 +439,7 @@ fun MainScreen(
                     currentUserId = currentUser?.id ?: "",
                     onCreateGroup = onCreateGroup,
                     onInviteToGroup = onInviteToGroup,
+                    onOpenRandomChat = onOpenRandomChat,
                     onOpenGroup = onOpenGroup
                 )
                 4 -> ProfileScreen(

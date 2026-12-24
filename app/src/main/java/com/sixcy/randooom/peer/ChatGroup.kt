@@ -98,17 +98,21 @@ data class ChatGroup(
             val obj = JSONObject(jsonStr)
             val arr = obj.optJSONArray("memberIds")
             val members = (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optString(it) }
+                .map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
             val adminsArr = obj.optJSONArray("adminIds")
             val admins = (0 until (adminsArr?.length() ?: 0)).mapNotNull { adminsArr?.optString(it) }
+                .map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
             val kickedArr = obj.optJSONArray("kickedMemberIds")
             val kicked = (0 until (kickedArr?.length() ?: 0)).mapNotNull { kickedArr?.optString(it) }
+                .map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+            val createdBy = obj.optString("createdBy").trim().lowercase()
             ChatGroup(
-                id = obj.optString("id"),
-                name = obj.optString("name"),
-                memberIds = members,
-                createdBy = obj.optString("createdBy"),
+                id = obj.optString("id").trim(),
+                name = obj.optString("name").trim(),
+                memberIds = members.filter { it !in kicked },
+                createdBy = createdBy,
                 createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-                adminIds = admins,
+                adminIds = admins.ifEmpty { listOfNotNull(createdBy.takeIf { it.isNotBlank() }) },
                 kickedMemberIds = kicked
             ).takeIf { it.id.isNotBlank() && it.name.isNotBlank() }
         } catch (e: Exception) {

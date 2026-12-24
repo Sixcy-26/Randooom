@@ -2,67 +2,110 @@
 
 # Randooom
 
-**Aplikasi Chat Android (Global, Grup, Privat) dengan Nostr + WebRTC**
+**Aplikasi Chat Android (Nostr + Cloudflare Workers + LiveKit)**
 
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Language](https://img.shields.io/badge/Language-Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-Jetpack%20Compose%20%7C%20Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
-![Transport](https://img.shields.io/badge/Transport-Nostr%20%2B%20WebRTC-8A2BE2?style=for-the-badge)
+![Backend](https://img.shields.io/badge/Backend-Cloudflare%20Workers-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)
 
 </div>
 
 ## Tentang Randooom
 
 **Randooom** adalah aplikasi chat Android berbasis **Kotlin + Jetpack Compose (Material 3)**.
-Identitas, presence, signaling chat, dan pertukaran pesan menggunakan **Nostr relay (native WebSocket)**. Panggilan suara/video menggunakan **WebRTC native**.
+Identitas dan pesan chat menggunakan **Nostr**. Untuk fitur random chat, presence, signaling panggilan, dan token LiveKit, aplikasi memakai backend **Cloudflare Workers + Durable Objects**. Panggilan suara/video memakai **LiveKit**.
 
-> Firebase telah sepenuhnya dihapus dari proyek ini.
+> Firebase lama tidak dipakai sebagai backend chat utama. Integrasi Firebase yang ada saat ini dipakai untuk kebutuhan FCM (push data/wake-up) jika konfigurasi `google-services.json` tersedia.
 
 ## Fitur Utama
 
 - **Identitas Nostr lokal:** Profil dibuat dari kunci Nostr lokal di perangkat (tanpa email/password/Google).
-- **Global Chat:** Obrolan global untuk semua pengguna yang terhubung ke relay Nostr.
-- **Group Chat:** Buat grup, undang anggota, kirim pesan/reaction/media/ping.
+- **Global Chat:** Obrolan global lewat relay Nostr.
+- **Group Chat:** Grup chat dengan undangan/anggota, pesan, reaksi, media, dan ping.
 - **Private Chat:** Chat privat antar pengguna lewat Nostr.
-- **Panggilan (Call):** Panggilan suara/video via WebRTC native dengan signaling Nostr (self-managed Android Telecom).
-- **Profil Pengguna & Media:** Ubah nama, status, dan foto profil. Foto & video otomatis tersimpan di perangkat agar bisa dibuka/diputar kapan saja secara offline.
-- **Keamanan Biometrik (App Lock):** Opsi kunci aplikasi dengan biometrik/pin perangkat.
-- **Notifikasi & Keep-Alive:** Notifikasi pesan/panggilan dengan foreground service agar jaringan tetap aktif.
-- **Backup & Restore Akun & Chat:** Simpan/pulihkan file cadangan terenkripsi (NIP-49 & SAF Google Drive).
+- **Random Chat:** Pencarian pasangan/grup acak lewat backend matchmaking + room WebSocket.
+- **Panggilan suara/video:** Panggilan 1-on-1 dan dukungan panggilan lewat LiveKit (token diterbitkan backend).
+- **Push wake-up FCM:** Notifikasi/wake-up data untuk pesan/call (bergantung konfigurasi FCM).
+- **Profil & media:** Ubah nama, status, dan foto profil. Media chat disimpan lokal di perangkat.
+- **Cadangan & pemulihan:** Cadangan akun/chat terenkripsi (termasuk dukungan Google Drive/SAF sesuai fitur yang tersedia di aplikasi).
+- **Keamanan lokal:** Opsi kunci aplikasi dengan biometrik/PIN perangkat.
 
-## Tech Stack
+## Arsitektur (Ringkas)
 
 | Lapisan | Teknologi / Komponen | Keterangan |
 | :--- | :--- | :--- |
-| **Bahasa** | Kotlin | Bahasa utama aplikasi Android |
-| **UI** | Jetpack Compose, Material 3, Navigation Compose | UI deklaratif dan navigasi layar |
-| **Async** | Kotlin Coroutines, Flow | Proses async dan state UI |
-| **Identity/Chat** | Nostr (WebSocket relay) + quartz-android | Identitas lokal, presence, pesan/signaling |
-| **Panggilan** | WebRTC (Stream WebRTC Android) | Panggilan suara/video native |
-| **Notifikasi** | Notification Channels + Foreground Service | Notifikasi chat dan update |
-| **Keamanan Lokal** | AndroidX Biometric | Kunci aplikasi biometrik |
-| **Update** | GitHub Releases API (`AppUpdateChecker`) | Cek versi terbaru dan unduh APK |
+| **Aplikasi Android** | Kotlin, Jetpack Compose, Material 3, Navigation Compose | UI dan alur aplikasi (`minSdk 26`, `targetSdk 37`, `compileSdk 37` sesuai `app/build.gradle.kts`) |
+| **Chat & identitas** | Nostr (`quartz-android`), OkHttp WebSocket | Identitas lokal, event chat, presence/signaling Nostr |
+| **Backend** | Cloudflare Workers + Durable Objects (`worker/`) | Auth NIP-98, presence, matchmaking, random room, call session, registry FCM, penerbitan token LiveKit |
+| **Panggilan** | LiveKit Android SDK | Panggilan suara/video |
+| **Notifikasi** | Firebase Cloud Messaging (data message) + Notification/FGS Android | Wake-up/pemberitahuan panggilan dan chat (jika FCM dikonfigurasi) |
+| **Penyimpanan lokal** | SharedPreferences/DataStore file lokal + file media internal | Data akun/chat/media lokal per akun |
+| **Backup** | SAF + Google Drive (terenkripsi) | Cadangan/pemulihan data aplikasi |
 
-## Cara Instalasi (APK)
+## Struktur Backend (`worker/`)
 
-1. Buka tab **Releases** pada repositori ini.
-2. Unduh file `.apk` versi terbaru.
-3. Install APK di perangkat Android (izinkan *Install unknown apps* jika diminta).
-4. Buka aplikasi **Randooom**, buat profil Nostr, lalu mulai chat.
+- Endpoint utama (lihat `worker/src/index.ts`): `/v1/auth/fcm`, `/v1/ws/presence`, `/v1/ws/room/:roomId`, `/v1/matchmaking/join`, `/v1/calls/initiate`, `/v1/calls/:id/action`, `/v1/livekit/token`, `/health`.
+- Durable Objects (lihat `worker/wrangler.toml`): `UserPresenceDO`, `MatchmakerDO`, `RandomRoomDO`, `CallSessionDO`, `FcmRegistryDO`.
+- Auth: NIP-98 melalui header `Authorization: Nostr <token>`.
 
-## Catatan Izin Android
+## Konfigurasi & Build Lokal
 
-- `INTERNET`, `ACCESS_NETWORK_STATE` (koneksi Nostr/chat/update)
-- `POST_NOTIFICATIONS` (notifikasi chat/update, Android 13+)
-- `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` (service keep-alive)
-- `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` (fitur call/media)
-- `VIBRATE` (efek getar notifikasi)
+### 1) Android (`local.properties`)
 
-## Catatan Privasi & Keamanan
+Buat/isi key berikut di `local.properties` (tanpa tanda kutip, tanpa `/` di akhir):
 
-- **Kunci Nostr lokal:** Kunci identitas disimpan lokal di perangkat.
-- **Enkripsi payload pesan:** Isi pesan dienkripsi pada level payload (AES) sebelum dikirim, lalu didekripsi di penerima.
-- Jangan membagikan kunci privat, atau data pribadi sensitif di ruang chat publik.
+```properties
+BACKEND_BASE_URL=https://<worker-anda>.workers.dev
+BACKEND_WS_URL=wss://<worker-anda>.workers.dev
+LIVEKIT_URL=wss://<project>.livekit.cloud
+```
+
+### 2) Firebase / FCM (opsional untuk push)
+
+- Letakkan `app/google-services.json` di lokal (file ini diabaikan Git).
+- Jika file tidak ada, plugin `google-services` tidak diterapkan otomatis (sesuai `app/build.gradle.kts`).
+
+### 3) Secret Cloudflare Worker
+
+Set secret lewat Wrangler (nama saja, jangan simpan nilainya di repo):
+
+- `FCM_SERVICE_ACCOUNT_JSON`
+- `LIVEKIT_API_KEY`
+- `LIVEKIT_API_SECRET`
+- `LIVEKIT_URL`
+- `NIP98_ALLOWED_PUBKEYS` (opsional)
+
+### 4) Perintah build/cek
+
+Android:
+
+```bash
+./gradlew :app:compileDebugKotlin
+./gradlew :app:assembleDebug
+```
+
+Worker (`worker/`):
+
+```bash
+npm run check
+npm run dry-run
+```
+
+Catatan: perintah deploy Worker (`npm run deploy` / `wrangler deploy`) hanya dijalankan saat memang siap deploy.
+
+## Keamanan & Privasi
+
+- Kunci Nostr disimpan lokal di perangkat.
+- Request backend memakai autentikasi NIP-98 (header `Authorization`).
+- Jangan simpan secret/token/kunci di repo.
+- Cadangan akun/chat dibuat dalam bentuk terenkripsi (lihat implementasi `app/src/main/java/com/sixcy/randooom/backup/`).
+- Jangan bagikan kunci privat atau data sensitif di chat publik.
+
+## Catatan Pengujian
+
+- Perubahan terbaru sudah lolos kompilasi worker (`tsc --noEmit`) dan build Android debug pada sesi pengembangan.
+- Uji end-to-end 2 perangkat fisik, panggilan lintas jaringan seluler/CGNAT, dan skenario FCM saat app ditutup paksa masih perlu verifikasi manual.
 
 ## Pengembang
 
@@ -70,5 +113,4 @@ Dikembangkan oleh **Muhammad Andhika Widyatna (Sixcy)**.
 
 ## Special Thanks
 
-Allah SWT, Huq Sakamara (Cenly), Tasya, Selamet, AlyBeyy, Dan Teman-Teman yang tidak bisa ku sebutkan semua 
-
+Allah SWT, Huq Sakamara (Cenly), Tasya, Selamet, AlyBeyy, Dan Teman-Teman yang tidak bisa ku sebutkan semua

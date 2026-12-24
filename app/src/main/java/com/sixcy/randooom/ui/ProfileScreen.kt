@@ -84,16 +84,7 @@ fun ProfileScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AuroraStatusDot(status = finalStatus)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = finalStatus.label,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = finalStatus.color
-                    )
-                }
+                DetailedPresenceStatus(status = finalStatus)
             }
         }
 

@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.ui
+package com.sixcy.randooom.ui
 
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -297,11 +297,10 @@ fun FriendsScreen(
                                     }
                                     Text("@${friend.username}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                     Text(last, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                        AuroraStatusDot(status = finalStatus)
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(finalStatus.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    DetailedPresenceStatus(
+                                        status = finalStatus,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
                                 }
                                 Box {
                                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Menu") }
@@ -364,11 +363,10 @@ fun FriendsScreen(
                                     val displayName = if (sameUsernameCount > 1) "@${friend.username} (#${friend.id.take(6)})" else "@${friend.username}"
                                     Text(displayName, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                     Text(friend.statusMessage, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                        AuroraStatusDot(status = finalStatus)
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(finalStatus.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    DetailedPresenceStatus(
+                                        status = finalStatus,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
                                 }
                                 Box {
                                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Menu") }

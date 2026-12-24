@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.ui
+package com.sixcy.randooom.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -117,15 +117,7 @@ fun MembersScreen(
                     } else {
                         statusState
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AuroraStatusDot(status = finalStatus)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = finalStatus.label,
-                            fontSize = 12.sp,
-                            color = finalStatus.color
-                        )
-                    }
+                    DetailedPresenceStatus(status = finalStatus)
                     if (selected.isFriend) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -282,7 +274,8 @@ fun MembersScreen(
                                 name = peer.fullName,
                                 photoBase64 = peer.photoBase64,
                                 size = 46.dp,
-                                onlineStatus = finalStatus
+                                onlineStatus = finalStatus,
+                                
                             )
 
                             Spacer(modifier = Modifier.width(12.dp))
@@ -306,19 +299,10 @@ fun MembersScreen(
                                     fontStyle = FontStyle.Italic,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
+                                DetailedPresenceStatus(
+                                    status = finalStatus,
                                     modifier = Modifier.padding(top = 2.dp)
-                                ) {
-                                    AuroraStatusDot(status = finalStatus)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (peer.isFriend) "Teman • ${finalStatus.label}" else finalStatus.label,
-                                        fontSize = 11.sp,
-                                        color = if (peer.isFriend) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                )
                             }
 
                             if (peer.isFriend) {

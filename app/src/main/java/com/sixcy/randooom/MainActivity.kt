@@ -2,6 +2,7 @@ package com.sixcy.randooom
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -161,6 +164,45 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleCallIntent(intent)
+    }
+
+    private fun handleCallIntent(intent: Intent?) {
+        val i = intent ?: return
+        val action = i.getStringExtra("call_action") ?: return
+        val callId = i.getStringExtra("callId").orEmpty()
+        if (callId.isBlank()) return
+        val mode = i.getStringExtra("mode") ?: "voice"
+        val kind = i.getStringExtra("kind") ?: "direct"
+        val callerName = i.getStringExtra("callerName").orEmpty()
+        val callerPubkey = i.getStringExtra("callerPubkey").orEmpty()
+        val expiresAt = i.getLongExtra("expiresAt", 0L)
+
+        // Always stop local ring/notification first.
+        ChatNotifications.cancelIncomingCallNotification(this)
+        val nm = getSystemService(android.app.NotificationManager::class.java)
+        nm.cancel(("call_" + callId).hashCode())
+
+        if (expiresAt > 0L && System.currentTimeMillis() > expiresAt) {
+            Toast.makeText(this, "Undangan panggilan sudah kedaluwarsa.", Toast.LENGTH_SHORT).show()
+            i.removeExtra("call_action")
+            return
+        }
+
+        when (action) {
+            com.sixcy.randooom.notif.RandooomMessagingService.ACTION_ACCEPT_CALL -> {
+                viewModel.acceptIncomingCallFromBackend(callId = callId, mode = mode, kind = kind, callerName = callerName, callerPubkey = callerPubkey)
+            }
+            com.sixcy.randooom.notif.RandooomMessagingService.ACTION_DECLINE_CALL -> {
+                viewModel.rejectIncomingCallFromBackend(callId)
+            }
+        }
+        i.removeExtra("call_action")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ChatNotifications.ensureChannels(this)
@@ -172,6 +214,7 @@ class MainActivity : AppCompatActivity() {
         com.sixcy.randooom.telecom.CallActionReceiver.onEnd = { viewModel.endCall() }
         setupBiometricLock()
         checkForAppUpdateInBackground(force = false)
+        handleCallIntent(intent)
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
@@ -209,6 +252,9 @@ class MainActivity : AppCompatActivity() {
                         val navController = rememberNavController()
 
                         val currentUser by viewModel.currentUser.collectAsState()
+                        LaunchedEffect(currentUser?.id) {
+                            ChatNotifications.setActiveAccount(currentUser?.id)
+                        }
                         val groupMessages by viewModel.filteredGroupMessages.collectAsState()
                         val chatGroups by viewModel.chatGroups.collectAsState()
                         val groupChatMessages by viewModel.groupChatMessages.collectAsState()
@@ -227,6 +273,27 @@ class MainActivity : AppCompatActivity() {
                         val activeCall by viewModel.activeCall.collectAsState()
                         val groupCall: com.sixcy.randooom.peer.GroupCallUiState? = viewModel.groupCall.collectAsState().value
 
+                        var profileSheetPubkey by remember { mutableStateOf<String?>(null) }
+                        val profileSheetUser = profileSheetPubkey?.let { pk ->
+                            val norm = pk.trim().lowercase()
+                            if (currentUser?.id?.trim()?.lowercase() == norm) currentUser
+                            else peers.firstOrNull { it.id.trim().lowercase() == norm } ?: com.sixcy.randooom.peer.PeerUser(id = norm, username = "", fullName = viewModel.resolveProfileName(norm), isFriend = false)
+                        }
+                        if (profileSheetPubkey != null) {
+                            val sheetStatus = profileSheetUser?.resolveOnlineState(isRelayConnected = isOnlineConnected) ?: com.sixcy.randooom.peer.OnlineStatusState.OFFLINE
+                            com.sixcy.randooom.ui.UserProfileSheet(
+                                user = profileSheetUser,
+                                myPubkey = currentUser?.id.orEmpty(),
+                                status = sheetStatus,
+                                onDismiss = { profileSheetPubkey = null },
+                                onAddFriend = { id -> viewModel.addFriend(id) { _, _ -> } },
+                                onRemoveFriend = { id -> viewModel.deleteFriend(id, false) { _, _ -> } },
+                                onOpenDm = { id -> navController.navigate("private_chat/$id") },
+                                onOpenMyProfile = { navController.navigate("profile") }
+                            )
+                        }
+                        LaunchedEffect(currentUser?.id) { profileSheetPubkey = null }
+
                         if (callError != null) {
                             CallErrorDialog(
                                 message = callError!!,
@@ -243,16 +310,23 @@ class MainActivity : AppCompatActivity() {
 
                         val call = activeCall
                         if (call != null) {
+                            val localVideoTrack by viewModel.liveKitCallManager.localVideoTrack.collectAsState()
+                            val remoteVideoTracks by viewModel.liveKitCallManager.remoteVideoTracks.collectAsState()
                             CallOverlay(
                                 call = call,
-                                webRtcManager = viewModel.webRtcManager,
+                                localVideoTrack = localVideoTrack,
+                                remoteVideoTracks = remoteVideoTracks,
+                                onInitRenderer = { renderer -> viewModel.liveKitCallManager.currentRoom()?.initVideoRenderer(renderer) },
                                 onAccept = { ensureCallPermissions(call.isVideo) { viewModel.acceptIncomingCall() } },
                                 onReject = { viewModel.rejectIncomingCall() },
                                 onEnd = { viewModel.endCall() },
                                 onToggleMute = { viewModel.toggleCallMute() },
                                 onToggleSpeaker = { viewModel.toggleCallSpeaker() },
                                 onToggleCamera = { viewModel.toggleCallCamera() },
-                                onSwitchCamera = { viewModel.switchCallCamera() }
+                                onSwitchCamera = { viewModel.switchCallCamera() },
+                                onUpgradeVideo = {
+                                    ensureCallPermissions(true) { viewModel.upgradeCallToVideo() }
+                                }
                             )
                         }
 
@@ -324,6 +398,8 @@ class MainActivity : AppCompatActivity() {
                                     peers = peers,
                                     privateMessages = privateMessagesMap,
                                     initialTab = initialTab,
+                                    onOpenProfile = { profileSheetPubkey = it },
+                                    mentionCandidates = peers.map { com.sixcy.randooom.ui.peerToMentionCandidate(it) },
                                     isOnlineConnected = isOnlineConnected,
                                     isP2pReady = isP2pReady,
                                     nostrRelayCount = nostrRelayCount,
@@ -354,6 +430,7 @@ class MainActivity : AppCompatActivity() {
                                     onOpenGroup = { groupId ->
                                         navController.navigate("group_chat/$groupId")
                                     },
+                                    onOpenRandomChat = { navController.navigate("random_chat") },
                                     onAddFriend = { friendId ->
                                         viewModel.addFriend(friendId) { _, _ -> }
                                     },
@@ -382,6 +459,31 @@ class MainActivity : AppCompatActivity() {
                                 )
                             }
 
+                            composable("random_chat") {
+                                val randomState by viewModel.randomRoomUiState.collectAsState()
+                                com.sixcy.randooom.ui.RandomChatScreen(
+                                    uiState = randomState,
+                                    currentUserId = currentUser?.id ?: "",
+                                    resolveName = { pk ->
+                                        val p = peers.firstOrNull { it.id.equals(pk, true) }
+                                        p?.fullName?.ifBlank { p.username.ifBlank { pk.take(10) } } ?: pk.take(10)
+                                    },
+                                    resolvePhoto = { pk -> peers.firstOrNull { it.id.equals(pk, true) }?.photoBase64 },
+                                    resolveUsername = { pk -> viewModel.resolveProfileUsername(pk) },
+                                    mentionCandidates = peers.map { com.sixcy.randooom.ui.peerToMentionCandidate(it) },
+                                    onOpenProfile = { profileSheetPubkey = it },
+                                    onBack = { navController.popBackStack() },
+                                    onStartMatching = { viewModel.startRandomMatchmaking() },
+                                    onLeaveRoom = { viewModel.leaveRandomRoom(); navController.popBackStack() },
+                                    onSend = { text -> viewModel.sendRandomRoomMessage(text) },
+                                    onDelete = { seq, clientMsgId -> viewModel.deleteRandomRoomMessage(seq, clientMsgId) },
+                                    onKick = { pk -> viewModel.kickRandomRoomMember(pk) },
+                                    onBan = { pk -> viewModel.banRandomRoomMember(pk) },
+                                    onReaction = { seq, emoji -> viewModel.reactRandomRoomMessage(seq, emoji) },
+                                    onTypingChanged = { typing -> viewModel.sendRandomRoomTyping(typing) }
+                                )
+                            }
+
                             composable(
                                 route = "group_chat/{groupId}",
                                 arguments = listOf(navArgument("groupId") { type = NavType.StringType })
@@ -394,14 +496,11 @@ class MainActivity : AppCompatActivity() {
                                     viewModel.markGroupMessagesAsRead(groupId)
                                 }
 
+                                val notifContext = androidx.compose.ui.platform.LocalContext.current
                                 DisposableEffect(groupId) {
-                                    ChatNotifications.activeChatType = "group"
-                                    ChatNotifications.activeChatId = groupId
+                                    ChatNotifications.onEnterChatRoom(notifContext, "group", groupId)
                                     onDispose {
-                                        if (ChatNotifications.activeChatType == "group" && ChatNotifications.activeChatId == groupId) {
-                                            ChatNotifications.activeChatType = null
-                                            ChatNotifications.activeChatId = null
-                                        }
+                                        ChatNotifications.onLeaveChatRoom(notifContext, "group", groupId)
                                     }
                                 }
 
@@ -416,7 +515,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                                 val addableMembers = peers
                                     .filter { it.isFriend && it.id !in (group?.memberIds ?: emptyList()) && it.id !in (group?.kickedMemberIds ?: emptyList()) }
-                                    .map { it.id to it.fullName }
+                                    .map { it.id to (it.fullName.ifBlank { it.username.ifBlank { viewModel.resolveProfileName(it.id) } }) }
                                 GroupChatScreen(
                                     currentUser = currentUser,
                                     messages = groupChatMessages[groupId] ?: emptyList(),
@@ -425,6 +524,10 @@ class MainActivity : AppCompatActivity() {
                                     onlineUserCount = group?.memberIds?.count { memberId -> peers.any { it.id == memberId && it.isOnline } } ?: 0,
                                     groupName = group?.name ?: "Grup",
                                     senderPhotos = peers.associateBy({ it.id }, { it.photoBase64 }),
+                                    resolveName = { pk -> viewModel.resolveProfileName(pk) },
+                                    resolveUsername = { pk -> viewModel.resolveProfileUsername(pk) },
+                                    mentionCandidates = peers.map { com.sixcy.randooom.ui.peerToMentionCandidate(it) },
+                                    onOpenProfile = { profileSheetPubkey = it },
                                     onBack = { navController.popBackStack() },
                                     groupCallActive = activeGroupCall != null,
                                     groupCallLabel = activeGroupCall?.let { "Group call ${if (it.isVideo) "video" else "suara"} aktif" } ?: "",
@@ -544,14 +647,13 @@ class MainActivity : AppCompatActivity() {
                                     viewModel.connectToPeer(friendId)
                                 }
 
+                                val notifContext = androidx.compose.ui.platform.LocalContext.current
                                 DisposableEffect(friendId) {
-                                    ChatNotifications.activeChatType = "private"
-                                    ChatNotifications.activeChatId = friendId
+                                    ChatNotifications.onEnterChatRoom(notifContext, "private", friendId)
+                                    
                                     onDispose {
-                                        if (ChatNotifications.activeChatType == "private" && ChatNotifications.activeChatId == friendId) {
-                                            ChatNotifications.activeChatType = null
-                                            ChatNotifications.activeChatId = null
-                                        }
+                                        ChatNotifications.onLeaveChatRoom(notifContext, "private", friendId)
+                                        
                                         viewModel.sendTypingStatus(friendId, false)
                                     }
                                 }
@@ -562,7 +664,9 @@ class MainActivity : AppCompatActivity() {
                                     messages = conversation,
                                     isTyping = isTyping,
                                     isDirectP2pConnected = isDirectP2pConnected,
+                                    isBlocked = blockedUserIds.contains(friendId),
                                     onBack = { navController.popBackStack() },
+                                    onOpenProfile = { profileSheetPubkey = it },
                                     onSendMessage = { text, replyId, replyName, replyContent ->
                                         viewModel.sendPrivateMessage(friendId, text, replyId, replyName, replyContent)
                                     },
@@ -590,6 +694,9 @@ class MainActivity : AppCompatActivity() {
                                     onBlockUser = {
                                         viewModel.blockUser(friendId)
                                         navController.popBackStack()
+                                    },
+                                    onUnblockUser = {
+                                        viewModel.unblockUser(friendId)
                                     }
                                 )
                             }
@@ -868,14 +975,17 @@ private fun CallErrorDialog(
 @Composable
 private fun CallOverlay(
     call: CallUiState,
-    webRtcManager: com.sixcy.randooom.webrtc.NativeWebRtcCallManager,
+    localVideoTrack: io.livekit.android.room.track.VideoTrack?,
+    remoteVideoTracks: List<com.sixcy.randooom.webrtc.RemoteVideoParticipant>,
+    onInitRenderer: (io.livekit.android.renderer.SurfaceViewRenderer) -> Unit,
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onEnd: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onToggleCamera: () -> Unit,
-    onSwitchCamera: () -> Unit
+    onSwitchCamera: () -> Unit,
+    onUpgradeVideo: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? android.app.Activity
@@ -901,47 +1011,64 @@ private fun CallOverlay(
         )
     ) {
         Box(modifier = Modifier.fillMaxSize().background(Color(0xFF101318))) {
-            AndroidView(
-                factory = { ctx ->
-                    org.webrtc.SurfaceViewRenderer(ctx).apply {
-                        runCatching { init(webRtcManager.eglContext(), null) }
-                        setMirror(false)
-                        setEnableHardwareScaler(true)
-                        setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FIT)
-                        webRtcManager.attachRemoteRenderer(this)
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-                onRelease = { view ->
-                    webRtcManager.detachRemoteRenderer(view)
-                    runCatching { view.clearImage() }
-                    runCatching { view.release() }
-                }
-            )
-
             if (call.isVideo) {
-                AndroidView(
-                    factory = { ctx ->
-                        org.webrtc.SurfaceViewRenderer(ctx).apply {
-                            runCatching { init(webRtcManager.eglContext(), null) }
-                            setMirror(call.isFrontCamera)
-                            setEnableHardwareScaler(true)
-                            setZOrderMediaOverlay(true)
-                            setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                            webRtcManager.attachLocalRenderer(this)
-                        }
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 24.dp, end = 16.dp)
-                        .size(width = 110.dp, height = 160.dp),
-                    update = { view -> view.setMirror(call.isFrontCamera) },
-                    onRelease = { view ->
-                        webRtcManager.detachLocalRenderer(view)
-                        runCatching { view.clearImage() }
-                        runCatching { view.release() }
+                val remotes = remoteVideoTracks.take(6)
+                if (remotes.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Menunggu video peserta...", color = Color(0xFFB0BEC5))
                     }
-                )
+                } else if (remotes.size == 1) {
+                    LiveKitVideoRenderer(
+                        track = remotes[0].track,
+                        modifier = Modifier.fillMaxSize(),
+                        mirror = false,
+                        onInitRenderer = onInitRenderer
+                    )
+                } else {
+                    // Group grid (max 4-6 active cameras). Simple 2-column grid.
+                    Column(Modifier.fillMaxSize()) {
+                        val rows = remotes.chunked(2)
+                        rows.forEach { rowItems ->
+                            Row(Modifier.weight(1f).fillMaxWidth()) {
+                                rowItems.forEach { p ->
+                                    Box(Modifier.weight(1f).fillMaxHeight().padding(2.dp).background(Color(0xFF1A1F27), RoundedCornerShape(8.dp))) {
+                                        LiveKitVideoRenderer(
+                                            track = p.track,
+                                            modifier = Modifier.fillMaxSize(),
+                                            mirror = false,
+                                            onInitRenderer = onInitRenderer
+                                        )
+                                        Text(
+                                            text = p.identity.take(10).ifBlank { "Peserta" },
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.align(Alignment.BottomStart).background(Color(0x66000000)).padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (rowItems.size == 1) Spacer(Modifier.weight(1f).fillMaxHeight())
+                            }
+                        }
+                    }
+                }
+
+                // Local camera PiP
+                if (call.isCameraOn && localVideoTrack != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 24.dp, end = 16.dp)
+                            .size(width = 110.dp, height = 160.dp)
+                            .background(Color(0xFF2A2F3A), RoundedCornerShape(12.dp))
+                    ) {
+                        LiveKitVideoRenderer(
+                            track = localVideoTrack,
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                            mirror = call.isFrontCamera,
+                            onInitRenderer = onInitRenderer
+                        )
+                    }
+                }
             }
 
             Column(
@@ -954,6 +1081,7 @@ private fun CallOverlay(
                 val status = when (call.status) {
                     "incoming" -> "Panggilan masuk..."
                     "outgoing" -> "Memanggil..."
+                    "ringing" -> "Menelepon..."
                     "connecting" -> "Menghubungkan..."
                     "reconnecting" -> "Menyambungkan ulang..."
                     "connected" -> "Terhubung"
@@ -979,7 +1107,7 @@ private fun CallOverlay(
                     .padding(bottom = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (call.status in listOf("outgoing", "connecting", "connected", "reconnecting")) {
+                if (call.status in listOf("outgoing", "ringing", "connecting", "connected", "reconnecting")) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = onToggleMute, modifier = Modifier.size(52.dp).background(Color(0x33FFFFFF), CircleShape)) {
                             Icon(if (call.isMuted) Icons.Default.MicOff else Icons.Default.Mic, contentDescription = "Mute", tint = Color.White)
@@ -993,6 +1121,11 @@ private fun CallOverlay(
                             }
                             IconButton(onClick = onSwitchCamera, modifier = Modifier.size(52.dp).background(Color(0x33FFFFFF), CircleShape)) {
                                 Icon(Icons.Default.Cameraswitch, contentDescription = "Ganti kamera", tint = Color.White)
+                            }
+                        } else if (call.status == "connected") {
+                            // Upgrade voice -> video: runtime CAMERA permission requested by caller before invoking.
+                            IconButton(onClick = onUpgradeVideo, modifier = Modifier.size(52.dp).background(Color(0x33FFFFFF), CircleShape)) {
+                                Icon(Icons.Default.Videocam, contentDescription = "Upgrade ke Video", tint = Color.White)
                             }
                         }
                     }
@@ -1017,3 +1150,29 @@ private fun CallOverlay(
         }
     }
 }
+
+@Composable
+private fun LiveKitVideoRenderer(
+    track: io.livekit.android.room.track.VideoTrack,
+    modifier: Modifier = Modifier,
+    mirror: Boolean = false,
+    onInitRenderer: (io.livekit.android.renderer.SurfaceViewRenderer) -> Unit
+) {
+    AndroidView(
+        factory = { ctx ->
+            io.livekit.android.renderer.SurfaceViewRenderer(ctx).apply {
+                onInitRenderer(this)
+                setMirror(mirror)
+                setEnableHardwareScaler(true)
+                track.addRenderer(this)
+            }
+        },
+        modifier = modifier,
+        update = { view -> view.setMirror(mirror) },
+        onRelease = { view ->
+            runCatching { track.removeRenderer(view) }
+            runCatching { view.release() }
+        }
+    )
+}
+

@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.nostr
+package com.sixcy.randooom.nostr
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
@@ -101,11 +101,16 @@ class NostrSignerManager(context: Context) {
         contentJson: String,
         createdAtSec: Long = System.currentTimeMillis() / 1000L,
         appTag: String = APP_TAG,
-        targetPubKey: String? = null
+        targetPubKey: String? = null,
+        mentionPubkeys: List<String> = emptyList()
     ): JSONObject {
         val tagList = mutableListOf(arrayOf("t", appTag))
         val cleanTarget = targetPubKey?.trim()?.lowercase().orEmpty()
-        if (cleanTarget.isNotEmpty()) tagList.add(arrayOf("p", cleanTarget))
+        if (cleanTarget.matches(Regex("^[0-9a-f]{64}$"))) tagList.add(arrayOf("p", cleanTarget))
+        mentionPubkeys.map { it.trim().lowercase() }
+            .filter { it.matches(Regex("^[0-9a-f]{64}$")) && it != cleanTarget }
+            .distinct()
+            .forEach { tagList.add(arrayOf("p", it)) }
         val tags = tagList.toTypedArray()
         val event = signer.signerSync.sign<Event>(createdAtSec, 1, tags, contentJson)
         return JSONObject(event.toJson())
@@ -122,6 +127,8 @@ class NostrSignerManager(context: Context) {
         val contentObj = JSONObject().apply {
             put("name", name)
             put("display_name", displayName)
+            put("displayName", displayName)
+            put("username", name)
             put("about", about)
             put("picture", picture ?: "")
             put("nip05", "$name@$APP_TAG")
@@ -132,7 +139,7 @@ class NostrSignerManager(context: Context) {
     }
 
     /** Nostr NIP-38 Kind 30315: User Status / Presence Event */
-    fun signPresenceEvent(
+        fun signPresenceEvent(
         presenceState: String,
         statusMessage: String = "",
         createdAtSec: Long = System.currentTimeMillis() / 1000L
@@ -188,6 +195,30 @@ class NostrSignerManager(context: Context) {
             reason = reason,
             createdAtSec = createdAtSec
         )
+    }
+
+    /**
+     * NIP-98 HTTP Auth (kind 27235). Returns base64-encoded signed event JSON for Authorization: Nostr <token>.
+     */
+    fun signNip98AuthHeader(
+        url: String,
+        method: String,
+        payloadBody: String? = null,
+        createdAtSec: Long = System.currentTimeMillis() / 1000L
+    ): String {
+        val tags = mutableListOf(
+            arrayOf("u", url),
+            arrayOf("method", method.uppercase())
+        )
+        if (!payloadBody.isNullOrEmpty()) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(payloadBody.toByteArray(Charsets.UTF_8))
+            val hex = digest.joinToString("") { b -> "%02x".format(b) }
+            tags.add(arrayOf("payload", hex))
+        }
+        val event = signer.signerSync.sign<Event>(createdAtSec, 27235, tags.toTypedArray(), "")
+        val json = event.toJson()
+        return android.util.Base64.encodeToString(json.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
     }
 
     fun signDeletionEventFull(
