@@ -18,14 +18,51 @@ import kotlin.coroutines.resumeWithException
 import kotlin.math.min
 
 object BackendConfig {
-    val baseUrl: String = BuildConfig.BACKEND_BASE_URL.trimEnd('/')
-    val wsUrl: String = BuildConfig.BACKEND_WS_URL.trimEnd('/')
+    val baseUrl: String = normalizeHttpBaseUrl(BuildConfig.BACKEND_BASE_URL)
+    val wsUrl: String = normalizeWsBaseUrl(BuildConfig.BACKEND_WS_URL)
     val livekitUrl: String = BuildConfig.LIVEKIT_URL.trim()
+
+    const val CALL_SERVICE_NOT_READY_MESSAGE =
+        "Layanan panggilan belum siap. Periksa koneksi atau coba lagi nanti."
+    const val CONFIG_NOT_READY_MESSAGE =
+        "Layanan backend belum siap. Coba lagi nanti."
+
     fun isConfigured(): Boolean = baseUrl.isNotBlank() && wsUrl.isNotBlank() && livekitUrl.isNotBlank()
     fun warnIfMissing() {
-        if (!isConfigured()) android.util.Log.w("RandooomBackend", "BACKEND_BASE_URL/BACKEND_WS_URL/LIVEKIT_URL kosong. Set di local.properties lalu rebuild.")
+        if (!isConfigured()) android.util.Log.w("RandooomBackend", "BACKEND_BASE_URL/BACKEND_WS_URL/LIVEKIT_URL kosong atau tidak valid. Set di local.properties lalu rebuild.")
+    }
+
+    fun requireHttpUrl(path: String): String {
+        val base = baseUrl
+        require(base.isNotBlank()) { CONFIG_NOT_READY_MESSAGE }
+        return joinUrl(base, path)
+    }
+
+    fun requireWsUrl(path: String): String {
+        val base = wsUrl
+        require(base.isNotBlank()) { CONFIG_NOT_READY_MESSAGE }
+        return joinUrl(base, path)
+    }
+
+    fun safeHttpUrlOrNull(path: String): String? = runCatching { requireHttpUrl(path) }.getOrNull()
+
+    private fun normalizeHttpBaseUrl(raw: String): String {
+        val v = raw.trim().trimEnd('/')
+        return if (v.startsWith("https://", true) || v.startsWith("http://", true)) v else ""
+    }
+
+    private fun normalizeWsBaseUrl(raw: String): String {
+        val v = raw.trim().trimEnd('/')
+        return if (v.startsWith("wss://", true) || v.startsWith("ws://", true)) v else ""
+    }
+
+    private fun joinUrl(base: String, path: String): String {
+        val cleanPath = "/" + path.trim().removePrefix("/")
+        return base.trimEnd('/') + cleanPath
     }
 }
+
+class BackendMisconfiguredException(message: String) : IllegalStateException(message)
 
 class RandooomBackend(
     private val signerProvider: () -> NostrSignerManager?
@@ -51,7 +88,8 @@ class RandooomBackend(
     }
 
     private suspend fun postJson(path: String, payload: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val url = BackendConfig.baseUrl + path
+        val url = BackendConfig.safeHttpUrlOrNull(path)
+            ?: throw BackendMisconfiguredException(BackendConfig.CONFIG_NOT_READY_MESSAGE)
         val bodyStr = payload.toString()
         val req = Request.Builder()
             .url(url)
@@ -66,7 +104,8 @@ class RandooomBackend(
     }
 
     private suspend fun deleteJson(path: String, payload: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val url = BackendConfig.baseUrl + path
+        val url = BackendConfig.safeHttpUrlOrNull(path)
+            ?: throw BackendMisconfiguredException(BackendConfig.CONFIG_NOT_READY_MESSAGE)
         val bodyStr = payload.toString()
         val req = Request.Builder()
             .url(url)
@@ -124,13 +163,15 @@ class RandooomBackend(
     }
 
     fun buildPresenceWsRequest(targetPubkey: String? = null): Request {
-        val base = BackendConfig.wsUrl + "/v1/ws/presence" + (if (!targetPubkey.isNullOrBlank()) "?pubkey=$targetPubkey" else "")
+        val base = BackendConfig.requireWsUrl("/v1/ws/presence") +
+            (if (!targetPubkey.isNullOrBlank()) "?pubkey=$targetPubkey" else "")
         val auth = authHeader(base, "GET", null)
         return Request.Builder().url(base).header("Authorization", auth).build()
     }
 
     fun buildRoomWsRequest(roomId: String): Request {
-        val base = BackendConfig.wsUrl + "/v1/ws/room/$roomId"
+        val cleanRoomId = roomId.trim()
+        val base = BackendConfig.requireWsUrl("/v1/ws/room/$cleanRoomId")
         val auth = authHeader(base, "GET", null)
         return Request.Builder().url(base).header("Authorization", auth).build()
     }

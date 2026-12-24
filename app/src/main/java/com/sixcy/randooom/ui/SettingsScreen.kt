@@ -135,15 +135,22 @@ private fun SettingsMainMenu(currentUser: PeerUser?, onOpen: (SettingsPage) -> U
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val displayName = currentUser?.fullName?.takeIf { it.isNotBlank() }
+                ?: currentUser?.username?.takeIf { it.isNotBlank() }
+                ?: "Pengguna"
+            val username = currentUser?.username?.trim()?.removePrefix("@").orEmpty()
             UserAvatar(
-                name = currentUser?.fullName ?: "R",
+                name = displayName,
                 photoBase64 = currentUser?.photoBase64,
                 size = 64.dp,
                 fontSize = 24.sp
             )
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(currentUser?.fullName ?: "Pengguna", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = AuroraColors.HeaderInk)
+                Text(displayName, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = AuroraColors.HeaderInk)
+                if (username.isNotBlank()) {
+                    Text("@$username", fontSize = 12.sp, color = AuroraColors.HeaderInk.copy(alpha = 0.75f), maxLines = 1)
+                }
                 Text(currentUser?.statusMessage ?: "Available", fontSize = 13.sp, color = AuroraColors.HeaderInk.copy(alpha = 0.8f), maxLines = 1)
             }
         }
@@ -233,6 +240,20 @@ private fun AccountSettings(
         }
         SettingsDivider()
         SettingsTextFieldRow("Nama", fullNameInput, { fullNameInput = it }, "Nama lengkap")
+        SettingsDivider()
+        val username = currentUser?.username?.trim()?.removePrefix("@").orEmpty()
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Username", color = AuroraColors.Muted, fontSize = 14.sp, modifier = Modifier.width(120.dp))
+            Text(
+                text = if (username.isNotBlank()) "@$username" else "-",
+                color = AuroraColors.Ink,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
         SettingsDivider()
         SettingsTextFieldRow("Status", statusInput, { statusInput = it }, "Status")
         SettingsDivider()

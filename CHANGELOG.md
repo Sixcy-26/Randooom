@@ -1,5 +1,35 @@
 ﻿# Changelog Randooom
 
+## v2.2.5 (Perbaikan Dekripsi Pesan Setelah Restart)
+
+- **Dekripsi pesan lokal (bug utama):**
+  - Memperbaiki mismatch `encrypt()` vs `decryptAuto()` untuk payload `enc:v3:gcm:`: decrypt sekarang mencoba fallback AAD kompatibilitas (`v3|compat`) saat AAD default kosong, sehingga pesan yang disimpan lokal bisa dibuka lagi setelah aplikasi ditutup/dibuka ulang.
+- **Persistensi/parse pesan:**
+  - `PeerMessage.parseJson/fromMap` kini memakai `decryptFn` bila tersedia (jalur terima DM/group v3) dan punya fallback aman ke secret lokal/legacy untuk kompatibilitas data lama.
+  - `PeerMessage.toJson/toMap` menyamakan turunan secret per pesan (DM/group/global) agar simpan/muat ulang konsisten.
+  - Jika dekripsi gagal, ciphertext asli dipertahankan (tidak ditimpa placeholder) saat data diserialisasi ulang, sehingga data tidak rusak permanen.
+- **Tes:**
+  - Menambah unit test persistensi pesan (DM/global round-trip simpan→restart→muat ulang, kompatibilitas payload lama DEFAULT_SECRET, dan kasus decrypt gagal tanpa menimpa ciphertext asli).
+
+## v2.2.4 (Perbaikan Panggilan, Profil, dan Notifikasi Backup)
+
+- **Panggilan (P0):**
+  - Validasi/preflight konfigurasi URL backend sebelum request panggilan/LiveKit. Jika `BACKEND_BASE_URL`/`BACKEND_WS_URL` kosong atau tidak valid, aplikasi tidak lagi memanggil OkHttp dengan URL rusak (`/v1/...` tanpa skema).
+  - Pesan error panggilan di UI diganti ke Bahasa Indonesia yang ramah pengguna (detail teknis tetap di Logcat), termasuk kasus layanan backend belum siap.
+  - `CallActionReceiver` melewati aksi call saat URL backend belum valid agar tidak memicu error URL mentah.
+  - Ditambahkan `local.properties.example` sebagai contoh konfigurasi lokal (tanpa secret).
+- **Profil & tampilan nama/username:**
+  - Resolver nama/username/foto profil dipusatkan untuk alur Chat Global/Random Chat (termasuk fallback akun sendiri) sehingga nama sendiri tidak tampil sebagai potongan hex pubkey.
+  - Tab Teman & Chat / daftar anggota: baris `@username` disembunyikan jika kosong (tidak lagi menampilkan `@` sendirian), dan fallback nama/avatar lebih aman.
+- **Notifikasi backup:**
+  - Small icon notifikasi `Randooom Backup` disamakan dengan ikon Randooom (`app_logo`).
+  - Notifikasi reconnect backup sekarang membuka Pengaturan aplikasi saat diketuk.
+  - Notifikasi otomatis kebutuhan re-auth/password backup diberi pembatasan agar tidak spam (notifikasi manual tetap tampil).
+- **UI & stabilitas:**
+  - Label `Randooom` pada bottom navigation dibuat lebih kontras di dock navy.
+  - Padding bawah daftar Teman & Chat ditambah agar item terakhir tidak tertutup bottom navigation.
+  - ProGuard/R8: aturan keep untuk `WorkDatabase`/Room ditambahkan untuk mencegah crash startup release (`WorkDatabase_Impl`).
+
 ## v2.2.3 (Audit Backend/Worker, Hardening Keamanan, dan Perbaikan Stabilitas)
 
 - **Keamanan (Worker/Auth):**

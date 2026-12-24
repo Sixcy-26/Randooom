@@ -276,10 +276,11 @@ object EncryptionHelper {
         if (value.isBlank()) return value
         if (value.startsWith(V3_GCM_PREFIX)) {
             val key = key32 ?: deriveKey32(secret, "randooom-v3-compat")
+            val compatAad = "v3|compat".toByteArray(Charsets.UTF_8)
             return runCatching { decryptV3Gcm(value, key, aad) }
                 .recoverCatching {
-                    // compat: some old compat-v3 payloads used fixed AAD
-                    if (aad.isNotEmpty()) decryptV3Gcm(value, key, "v3|compat".toByteArray(Charsets.UTF_8)) else throw it
+                    // compat: encrypt() stores with fixed "v3|compat" AAD while callers may pass empty AAD.
+                    if (!aad.contentEquals(compatAad)) decryptV3Gcm(value, key, compatAad) else throw it
                 }
                 .getOrElse { DECRYPT_FAIL_PLACEHOLDER }
         }

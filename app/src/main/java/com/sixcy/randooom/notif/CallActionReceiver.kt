@@ -67,8 +67,12 @@ class CallActionReceiver : BroadcastReceiver() {
 
     private fun sendCallAction(context: Context, callId: String, action: String) {
         if (callId.isBlank()) return
+        val url = com.sixcy.randooom.backend.BackendConfig.safeHttpUrlOrNull("/v1/calls/$callId/action")
+        if (url.isNullOrBlank()) {
+            Log.w("CallActionReceiver", "call action skipped: backend URL belum dikonfigurasi")
+            return
+        }
         val signer = NostrSignerManager(context)
-        val url = BuildConfig.BACKEND_BASE_URL.trimEnd('/') + "/v1/calls/$callId/action"
         val body = JSONObject().put("action", action).toString()
         val auth = "Nostr " + signer.signNip98AuthHeader(url = url, method = "POST", payloadBody = body)
         val req = Request.Builder()

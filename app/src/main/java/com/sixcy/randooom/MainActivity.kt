@@ -164,10 +164,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var pendingOpenBackupSettings by mutableStateOf(false)
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleCallIntent(intent)
+        handleBackupIntent(intent)
+    }
+
+    private fun handleBackupIntent(intent: Intent?) {
+        val i = intent ?: return
+        if (i.getBooleanExtra("open_backup_settings", false)) {
+            pendingOpenBackupSettings = true
+            i.removeExtra("open_backup_settings")
+        }
     }
 
     private fun handleCallIntent(intent: Intent?) {
@@ -208,6 +219,7 @@ class MainActivity : AppCompatActivity() {
         ChatNotifications.ensureChannels(this)
         ensureNotificationPermissionAndStartService()
         ensureAppPermissions()
+        handleBackupIntent(intent)
         com.sixcy.randooom.telecom.TelecomHelper.registerPhoneAccount(this)
         com.sixcy.randooom.telecom.CallActionReceiver.onAnswer = { viewModel.acceptIncomingCall() }
         com.sixcy.randooom.telecom.CallActionReceiver.onReject = { viewModel.rejectIncomingCall() }
@@ -254,6 +266,12 @@ class MainActivity : AppCompatActivity() {
                         val currentUser by viewModel.currentUser.collectAsState()
                         LaunchedEffect(currentUser?.id) {
                             ChatNotifications.setActiveAccount(currentUser?.id)
+                        }
+                        LaunchedEffect(pendingOpenBackupSettings, currentUser?.id) {
+                            if (pendingOpenBackupSettings && currentUser != null) {
+                                runCatching { navController.navigate("settings") { launchSingleTop = true } }
+                                pendingOpenBackupSettings = false
+                            }
                         }
                         val groupMessages by viewModel.filteredGroupMessages.collectAsState()
                         val chatGroups by viewModel.chatGroups.collectAsState()
@@ -400,6 +418,9 @@ class MainActivity : AppCompatActivity() {
                                     initialTab = initialTab,
                                     onOpenProfile = { profileSheetPubkey = it },
                                     mentionCandidates = peers.map { com.sixcy.randooom.ui.peerToMentionCandidate(it) },
+                                    resolveNameOverride = { pk -> viewModel.resolveProfileName(pk) },
+                                    resolveUsernameOverride = { pk -> viewModel.resolveProfileUsername(pk) },
+                                    resolvePhotoOverride = { pk -> viewModel.resolveProfilePhoto(pk) },
                                     isOnlineConnected = isOnlineConnected,
                                     isP2pReady = isP2pReady,
                                     nostrRelayCount = nostrRelayCount,
@@ -464,11 +485,8 @@ class MainActivity : AppCompatActivity() {
                                 com.sixcy.randooom.ui.RandomChatScreen(
                                     uiState = randomState,
                                     currentUserId = currentUser?.id ?: "",
-                                    resolveName = { pk ->
-                                        val p = peers.firstOrNull { it.id.equals(pk, true) }
-                                        p?.fullName?.ifBlank { p.username.ifBlank { pk.take(10) } } ?: pk.take(10)
-                                    },
-                                    resolvePhoto = { pk -> peers.firstOrNull { it.id.equals(pk, true) }?.photoBase64 },
+                                    resolveName = { pk -> viewModel.resolveProfileName(pk) },
+                                    resolvePhoto = { pk -> viewModel.resolveProfilePhoto(pk) },
                                     resolveUsername = { pk -> viewModel.resolveProfileUsername(pk) },
                                     mentionCandidates = peers.map { com.sixcy.randooom.ui.peerToMentionCandidate(it) },
                                     onOpenProfile = { profileSheetPubkey = it },

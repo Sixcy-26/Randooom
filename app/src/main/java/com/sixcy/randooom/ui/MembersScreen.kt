@@ -271,28 +271,31 @@ fun MembersScreen(
                                 statusState
                             }
                             UserAvatar(
-                                name = peer.fullName,
+                                name = peer.fullName.ifBlank { peer.username.ifBlank { peer.id.take(10) } },
                                 photoBase64 = peer.photoBase64,
                                 size = 46.dp,
                                 onlineStatus = finalStatus,
-                                
                             )
 
                             Spacer(modifier = Modifier.width(12.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
+                                val displayName = peer.fullName.ifBlank { peer.username.ifBlank { peer.id.take(10) } }
+                                val username = peer.username.trim().removePrefix("@")
                                 Text(
-                                    text = peer.fullName,
+                                    text = displayName,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 15.sp
                                 )
-                                val sameUsernameCount = peers.count { it.username.equals(peer.username, true) }
-                                val displayName = if (sameUsernameCount > 1) "@${peer.username} (#${peer.id.take(6)})" else "@${peer.username}"
-                                Text(
-                                    text = displayName,
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                if (username.isNotBlank()) {
+                                    val sameUsernameCount = peers.count { it.username.trim().removePrefix("@").equals(username, true) }
+                                    val usernameLabel = if (sameUsernameCount > 1) "@$username (#${peer.id.take(6)})" else "@$username"
+                                    Text(
+                                        text = usernameLabel,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                                 Text(
                                     text = "\"${peer.statusMessage}\"",
                                     fontSize = 12.sp,

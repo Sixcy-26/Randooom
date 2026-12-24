@@ -144,7 +144,7 @@ private fun CenterDockButton(
             text = "Randooom",
             fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) AuroraColors.Ink else AuroraColors.Muted.copy(alpha = 0.75f)
+            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f)
         )
     }
 }
@@ -276,7 +276,10 @@ fun MainScreen(
     onDeleteFriend: (String, Boolean, (Boolean, String?) -> Unit) -> Unit = { _, _, _ -> },
     onOpenProfile: (String) -> Unit = {},
     mentionCandidates: List<MentionCandidate> = emptyList(),
-    initialTab: Int = 2
+    initialTab: Int = 2,
+    resolveNameOverride: ((String) -> String)? = null,
+    resolveUsernameOverride: ((String) -> String)? = null,
+    resolvePhotoOverride: ((String) -> String?)? = null,
 ) {
     var selectedTab by remember { mutableIntStateOf(initialTab) }
     val friends = peers.filter { it.isFriend }
@@ -418,9 +421,26 @@ fun MainScreen(
                         .filter { it.isNotEmpty() && it != currentUser?.id?.trim()?.lowercase().orEmpty() }
                         .distinct()
                         .count() + if (isOnlineConnected) 1 else 0,
-                    senderPhotos = peers.associateBy({ it.id }, { it.photoBase64 }),
-                    resolveName = { pk -> peers.firstOrNull { it.id.equals(pk, true) }?.let { u -> u.fullName.ifBlank { u.username } } ?: pk.take(10) },
-                    resolveUsername = { pk -> peers.firstOrNull { it.id.equals(pk, true) }?.username.orEmpty() },
+                    senderPhotos = peers.associateBy({ it.id }, { it.photoBase64 }).let { base ->
+                        val me = currentUser
+                        if (me != null && !me.photoBase64.isNullOrBlank()) base + (me.id.trim().lowercase() to me.photoBase64) else base
+                    },
+                    resolveName = { pk ->
+                        resolveNameOverride?.invoke(pk) ?: run {
+                            if (pk.trim().equals(currentUser?.id?.trim(), true)) {
+                                currentUser?.fullName?.ifBlank { currentUser?.username.orEmpty() }.orEmpty().ifBlank { pk.take(10) }
+                            } else {
+                                peers.firstOrNull { it.id.equals(pk, true) }?.let { u -> u.fullName.ifBlank { u.username } }
+                                    ?: pk.take(10)
+                            }
+                        }
+                    },
+                    resolveUsername = { pk ->
+                        resolveUsernameOverride?.invoke(pk) ?: run {
+                            if (pk.trim().equals(currentUser?.id?.trim(), true)) currentUser?.username.orEmpty()
+                            else peers.firstOrNull { it.id.equals(pk, true) }?.username.orEmpty()
+                        }
+                    },
                     mentionCandidates = mentionCandidates.ifEmpty { peers.map { peerToMentionCandidate(it) } },
                     onOpenProfile = onOpenProfile,
                     onSendMessage = onSendGroupMessage,

@@ -15,6 +15,8 @@ import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 import com.sixcy.randooom.nostr.NostrNativeClient
 import com.sixcy.randooom.nostr.NostrSignerManager
+import com.sixcy.randooom.backend.BackendConfig
+import com.sixcy.randooom.backend.BackendMisconfiguredException
 import com.sixcy.randooom.backend.RandooomBackend
 import com.sixcy.randooom.backend.PresenceSocketClient
 import com.sixcy.randooom.backend.RandomRoomSocketClient
@@ -849,11 +851,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun randomRoomDisplayName(pubkey: String): Pair<String, String> {
         val clean = normalizePubkey(pubkey)
-        val cached = cachedRemoteUsers.firstOrNull { it.id.equals(clean, true) }
-        val local = _peers.value.firstOrNull { it.id.equals(clean, true) }
-        val full = cached?.fullName?.takeIf { it.isNotBlank() } ?: local?.fullName?.takeIf { it.isNotBlank() } ?: clean.take(10)
-        val uname = cached?.username?.takeIf { it.isNotBlank() } ?: local?.username?.takeIf { it.isNotBlank() } ?: ""
-        return full to uname
+        val name = resolveProfileName(clean)
+        val uname = resolveProfileUsername(clean)
+        return name to uname
     }
 
     private fun randomRoomMessageFromJson(m: JSONObject, roomId: String): PeerMessage {
@@ -2709,6 +2709,20 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { com.sixcy.randooom.notif.CallForegroundService.stop(getApplication()) }
     }
 
+    private fun friendlyCallError(e: Throwable, fallback: String): String {
+        Log.w("CALL", "call error detail: ${e.message}", e)
+        return when (e) {
+            is BackendMisconfiguredException -> BackendConfig.CALL_SERVICE_NOT_READY_MESSAGE
+            else -> when {
+                e.message?.contains("Expected URL scheme", ignoreCase = true) == true -> BackendConfig.CALL_SERVICE_NOT_READY_MESSAGE
+                e.message?.contains("Unable to resolve host", ignoreCase = true) == true -> "Koneksi internet bermasalah. Coba lagi."
+                e.message?.contains("failed to connect", ignoreCase = true) == true -> "Koneksi internet bermasalah. Coba lagi."
+                e.message?.contains("timeout", ignoreCase = true) == true -> "Koneksi terlalu lambat. Coba lagi."
+                else -> fallback
+            }
+        }
+    }
+
     private fun finishCall(status: String = "ended", error: String? = null) {
         stopCallUiEffects()
         runCatching { liveKitCallManager.disconnect() }
@@ -2777,9 +2791,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                                             viewModelScope.launch(Dispatchers.IO) { runCatching { backend.callAction(callId, "ACTIVE") } }
                                             _activeCall.update { it?.copy(status = "connected", connectedAt = System.currentTimeMillis()) ?: it }
                                         },
-                                        onError = { e -> finishCall("failed", e.message ?: "Gagal terhubung ke LiveKit") }
+                                        onError = { e -> finishCall("failed", friendlyCallError(e, "Gagal terhubung ke panggilan. Coba lagi.")) }
                                     )
-                                }.onFailure { e -> finishCall("failed", e.message ?: "Gagal terhubung ke LiveKit") }
+                                }.onFailure { e -> finishCall("failed", friendlyCallError(e, "Gagal terhubung ke panggilan. Coba lagi.")) }
                             }
                         }
                     }
@@ -2851,8 +2865,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 backend.initiateCall(callId = callId, calleePubkeys = listOf(cleanTarget), mode = if (video) "video" else "voice", kind = "direct")
                 _activeCall.update { it?.copy(status = "ringing") }
             } catch (e: Exception) {
-                Log.w("CALL", "initiate call failed: ${e.message}")
-                finishCall("failed", e.message ?: "Gagal memulai panggilan")
+                Log.w("CALL", "initiate call failed: ${e.message}", e)
+                finishCall("failed", friendlyCallError(e, "Gagal memulai panggilan. Coba lagi."))
             }
         }
     }
@@ -2883,10 +2897,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                         viewModelScope.launch(Dispatchers.IO) { runCatching { backend.callAction(callId, "ACTIVE") } }
                         _activeCall.update { it?.copy(status = "connected", connectedAt = System.currentTimeMillis()) ?: it }
                     },
-                    onError = { e -> finishCall("failed", e.message ?: "Gagal terhubung ke LiveKit") }
+                    onError = { e -> finishCall("failed", friendlyCallError(e, "Gagal terhubung ke panggilan. Coba lagi.")) }
                 )
             } catch (e: Exception) {
-                finishCall("failed", e.message ?: "Gagal menerima panggilan")
+                finishCall("failed", friendlyCallError(e, "Gagal menerima panggilan. Coba lagi."))
             }
         }
     }

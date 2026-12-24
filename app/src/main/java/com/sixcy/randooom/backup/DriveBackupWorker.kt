@@ -2,7 +2,9 @@
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -15,6 +17,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.sixcy.randooom.MainActivity
+import com.sixcy.randooom.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -44,14 +48,26 @@ class DriveBackupWorker(
         val passphrase = BackupEncryptionV2.loadSecureLocal(context, pubkeyHex, "autobackup_pass")
         if (passphrase.isNullOrBlank()) {
             BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.NEEDS_PASSWORD, "Password auto-backup belum diatur.")
-            showSubtleNotification("Randooom Backup", "Password auto-backup belum diatur. Buka Pengaturan untuk mengaktifkan.")
+            showSubtleNotification(
+                "Randooom Backup",
+                "Password auto-backup belum diatur. Buka Pengaturan untuk mengaktifkan.",
+                openBackupSettings = true,
+                throttleKey = "needs_password",
+                manual = manual
+            )
             return@withContext Result.success()
         }
 
         val auth = authorizeWithOneRetry(context)
         if (auth.status != GoogleDriveClient.AuthStatus.AUTHORIZED || auth.accessToken.isNullOrBlank()) {
             BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.NEEDS_REAUTH, "Otentikasi Google Drive diperlukan.")
-            showSubtleNotification("Randooom Backup", "Sambungkan ulang Google Drive untuk melanjutkan backup.")
+            showSubtleNotification(
+                "Randooom Backup",
+                "Sambungkan ulang Google Drive untuk melanjutkan backup.",
+                openBackupSettings = true,
+                throttleKey = "needs_reauth",
+                manual = manual
+            )
             return@withContext Result.success()
         }
         auth.email?.let { prefs.edit().putString(BackupSnapshotBuilder.KEY_ACCOUNT_EMAIL, it).apply() }
@@ -89,13 +105,19 @@ class DriveBackupWorker(
         return@withContext when {
             upload.success -> {
                 BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.SUCCESS, sizeBytes = sizeBytes, successTime = System.currentTimeMillis())
-                if (manual) showSubtleNotification("Randooom Backup", "Backup terenkripsi berhasil disimpan ke Google Drive.")
+                if (manual) showSubtleNotification("Randooom Backup", "Backup terenkripsi berhasil disimpan ke Google Drive.", openBackupSettings = false, manual = true)
                 Result.success()
             }
             upload.needsReauth -> {
                 // one retry already attempted at auth stage; mark needs reauth
                 BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.NEEDS_REAUTH, "Sesi Google Drive berakhir.")
-                showSubtleNotification("Randooom Backup", "Sambungkan ulang Google Drive untuk melanjutkan backup.")
+                showSubtleNotification(
+                    "Randooom Backup",
+                    "Sambungkan ulang Google Drive untuk melanjutkan backup.",
+                    openBackupSettings = true,
+                    throttleKey = "needs_reauth",
+                    manual = manual
+                )
                 Result.success()
             }
             else -> {
@@ -114,19 +136,50 @@ class DriveBackupWorker(
         return if (second.status == GoogleDriveClient.AuthStatus.AUTHORIZED && !second.accessToken.isNullOrBlank()) second else second
     }
 
-    private fun showSubtleNotification(title: String, message: String) {
+    private fun showSubtleNotification(
+        title: String,
+        message: String,
+        openBackupSettings: Boolean = false,
+        throttleKey: String? = null,
+        manual: Boolean = false
+    ) {
         val context = applicationContext
+        val prefs = context.getSharedPreferences(BackupSnapshotBuilder.PREFS_BACKUP, Context.MODE_PRIVATE)
+        if (!manual && !throttleKey.isNullOrBlank()) {
+            val key = "last_notif_$throttleKey"
+            val last = prefs.getLong(key, 0L)
+            val now = System.currentTimeMillis()
+            if (now - last < 24L * 60L * 60L * 1000L) return
+            prefs.edit().putLong(key, now).apply()
+        }
+
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "randooom_backup_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(channelId, "Backup Status", NotificationManager.IMPORTANCE_LOW)
             nm.createNotificationChannel(channel)
         }
+
+        val contentIntent = if (openBackupSettings) {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("open_backup_settings", true)
+            }
+            PendingIntent.getActivity(
+                context,
+                9912,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else null
+
         val notif = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.app_logo)
             .setContentTitle(title)
             .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setAutoCancel(true)
+            .apply { if (contentIntent != null) setContentIntent(contentIntent) }
             .build()
         runCatching { nm.notify(9912, notif) }
     }

@@ -25,7 +25,9 @@ data class PeerMessage(
     val localMediaPath: String? = null,
     val mediaError: String? = null,
     val isDeleted: Boolean = false,
-    val mentions: List<String> = emptyList() // pubkey hex lowercase (stable mention refs)
+    val mentions: List<String> = emptyList(), // pubkey hex lowercase (stable mention refs)
+    val rawEncryptedContent: String? = null, // local-only: original ciphertext when decrypt failed
+    val rawEncryptedReplyContent: String? = null // local-only: original ciphertext when decrypt failed
 ) {
     fun isOutgoingMediaFor(userId: String): Boolean = senderId.equals(userId, true) && (type == "image" || type == "video")
 
@@ -44,13 +46,25 @@ data class PeerMessage(
         json.put("senderUsername", senderUsername)
         if (targetId != null) json.put("targetId", targetId)
         if (groupId != null) json.put("groupId", groupId)
-        json.put("content", if (content.isBlank()) content else enc(content))
+        val contentOut = when {
+            !rawEncryptedContent.isNullOrBlank() && content == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER -> rawEncryptedContent
+            content.isBlank() -> content
+            else -> enc(content)
+        }
+        json.put("content", contentOut)
         json.put("timestamp", timestamp)
         json.put("msgStatus", msgStatus)
         json.put("isTyping", isTyping)
         if (replyToId != null) json.put("replyToId", replyToId)
         if (replyToName != null) json.put("replyToName", replyToName)
-        if (replyToContent != null) json.put("replyToContent", if (replyToContent.isBlank()) replyToContent else enc(replyToContent))
+        if (replyToContent != null) {
+            val replyOut = when {
+                !rawEncryptedReplyContent.isNullOrBlank() && replyToContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER -> rawEncryptedReplyContent
+                replyToContent.isBlank() -> replyToContent
+                else -> enc(replyToContent)
+            }
+            json.put("replyToContent", replyOut)
+        }
         if (reactions.isNotEmpty()) {
             val r = JSONObject()
             reactions.forEach { (k, v) -> r.put(k, v) }
@@ -66,7 +80,13 @@ data class PeerMessage(
     }
 
     fun toJson(secret: String = EncryptionHelper.DEFAULT_SECRET, encryptFn: ((String) -> String)? = null): String {
-        val enc: (String) -> String = encryptFn ?: { EncryptionHelper.encrypt(it, secret) }
+        val activeSecret = when {
+            secret != EncryptionHelper.DEFAULT_SECRET -> secret
+            !targetId.isNullOrBlank() && senderId.isNotBlank() -> EncryptionHelper.secretForPeers(senderId, targetId)
+            !groupId.isNullOrBlank() && groupId != GLOBAL_GROUP_ID -> EncryptionHelper.secretForGroup(groupId)
+            else -> EncryptionHelper.DEFAULT_SECRET
+        }
+        val enc: (String) -> String = encryptFn ?: { EncryptionHelper.encrypt(it, activeSecret) }
         val json = JSONObject()
         json.put("id", id)
         json.put("type", type)
@@ -79,13 +99,25 @@ data class PeerMessage(
         if (groupId != null) {
             json.put("groupId", groupId)
         }
-        json.put("content", if (content.isBlank()) content else enc(content))
+        val contentOut = when {
+            !rawEncryptedContent.isNullOrBlank() && content == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER -> rawEncryptedContent
+            content.isBlank() -> content
+            else -> enc(content)
+        }
+        json.put("content", contentOut)
         json.put("timestamp", timestamp)
         json.put("msgStatus", msgStatus)
         json.put("isTyping", isTyping)
         if (replyToId != null) json.put("replyToId", replyToId)
         if (replyToName != null) json.put("replyToName", replyToName)
-        if (replyToContent != null) json.put("replyToContent", if (replyToContent.isBlank()) replyToContent else enc(replyToContent))
+        if (replyToContent != null) {
+            val replyOut = when {
+                !rawEncryptedReplyContent.isNullOrBlank() && replyToContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER -> rawEncryptedReplyContent
+                replyToContent.isBlank() -> replyToContent
+                else -> enc(replyToContent)
+            }
+            json.put("replyToContent", replyOut)
+        }
         if (reactions.isNotEmpty()) {
             val r = JSONObject()
             reactions.forEach { (k, v) -> r.put(k, v) }
@@ -105,14 +137,25 @@ data class PeerMessage(
     }
 
     fun toMap(secret: String = EncryptionHelper.DEFAULT_SECRET, encryptFn: ((String) -> String)? = null): Map<String, Any?> {
-        val enc: (String) -> String = encryptFn ?: { EncryptionHelper.encrypt(it, secret) }
+        val activeSecret = when {
+            secret != EncryptionHelper.DEFAULT_SECRET -> secret
+            !targetId.isNullOrBlank() && senderId.isNotBlank() -> EncryptionHelper.secretForPeers(senderId, targetId)
+            !groupId.isNullOrBlank() && groupId != GLOBAL_GROUP_ID -> EncryptionHelper.secretForGroup(groupId)
+            else -> EncryptionHelper.DEFAULT_SECRET
+        }
+        val enc: (String) -> String = encryptFn ?: { EncryptionHelper.encrypt(it, activeSecret) }
+        val contentOut = when {
+            !rawEncryptedContent.isNullOrBlank() && content == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER -> rawEncryptedContent
+            content.isBlank() -> content
+            else -> enc(content)
+        }
         val map = mutableMapOf<String, Any?>(
             "id" to id,
             "type" to type,
             "senderId" to senderId,
             "senderName" to senderName,
             "senderUsername" to senderUsername,
-            "content" to if (content.isBlank()) content else enc(content),
+            "content" to contentOut,
             "timestamp" to timestamp,
             "msgStatus" to msgStatus,
             "isTyping" to isTyping
@@ -121,7 +164,14 @@ data class PeerMessage(
         if (groupId != null) map["groupId"] = groupId
         if (replyToId != null) map["replyToId"] = replyToId
         if (replyToName != null) map["replyToName"] = replyToName
-        if (replyToContent != null) map["replyToContent"] = if (replyToContent.isBlank()) replyToContent else enc(replyToContent)
+        if (replyToContent != null) {
+            val replyOut = when {
+                !rawEncryptedReplyContent.isNullOrBlank() && replyToContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER -> rawEncryptedReplyContent
+                replyToContent.isBlank() -> replyToContent
+                else -> enc(replyToContent)
+            }
+            map["replyToContent"] = replyOut
+        }
         if (reactions.isNotEmpty()) map["reactions"] = reactions
         if (!nostrEventId.isNullOrBlank()) map["nostrEventId"] = nostrEventId
         if (!outgoingMediaState.isNullOrBlank()) map["outgoingMediaState"] = outgoingMediaState
@@ -174,7 +224,28 @@ data class PeerMessage(
                 !group.isNullOrBlank() && group != GLOBAL_GROUP_ID -> EncryptionHelper.secretForGroup(group)
                 else -> EncryptionHelper.DEFAULT_SECRET
             }
+            fun decryptField(raw: String?): String {
+                val value = raw ?: return ""
+                if (value.isBlank()) return value
+                // 1) Caller-provided decrypt (wire/Nostr receive path, v3 DM/group key).
+                if (decryptFn != null) {
+                    val r = runCatching { decryptFn.invoke(value) }.getOrNull()
+                    if (r != null && r != EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER) return r
+                }
+                // 2) Local-storage/per-message secret (current format).
+                val r1 = EncryptionHelper.decryptAuto(value, activeSecret)
+                if (r1 != EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER) return r1
+                // 3) Legacy fallback: older local JSON saved with DEFAULT_SECRET.
+                if (activeSecret != EncryptionHelper.DEFAULT_SECRET) {
+                    val r2 = EncryptionHelper.decryptAuto(value, EncryptionHelper.DEFAULT_SECRET)
+                    if (r2 != EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER) return r2
+                }
+                // 4) Keep placeholder for UI only; original JSON ciphertext remains untouched on disk.
+                return EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER
+            }
 
+            val decryptedContent = decryptField(rawContent)
+            val decryptedReply = rawReplyContent?.let { decryptField(it) }
             return PeerMessage(
                 id = idValue,
                 type = data["type"] as? String ?: "group",
@@ -183,7 +254,7 @@ data class PeerMessage(
                 senderUsername = data["senderUsername"] as? String ?: "",
                 targetId = target,
                 groupId = group,
-                content = EncryptionHelper.decryptAuto(rawContent, activeSecret),
+                content = decryptedContent,
                 timestamp = when (val ts = data["timestamp"]) {
                     is Long -> ts
                     is Int -> ts.toLong()
@@ -195,14 +266,16 @@ data class PeerMessage(
                 isTyping = data["isTyping"] as? Boolean ?: false,
                 replyToId = data["replyToId"] as? String,
                 replyToName = data["replyToName"] as? String,
-                replyToContent = rawReplyContent?.let { EncryptionHelper.decryptAuto(it, activeSecret) },
+                replyToContent = decryptedReply,
                 reactions = reactions,
                 nostrEventId = (data["nostrEventId"] as? String)?.takeIf { it.isNotBlank() },
                 outgoingMediaState = (data["outgoingMediaState"] as? String)?.takeIf { it.isNotBlank() },
                 uploadedUrl = (data["uploadedUrl"] as? String)?.takeIf { it.isNotBlank() },
                 localMediaPath = (data["localMediaPath"] as? String)?.takeIf { it.isNotBlank() },
                 mediaError = (data["mediaError"] as? String)?.takeIf { it.isNotBlank() },
-                mentions = mentions.distinct()
+                mentions = mentions.distinct(),
+                rawEncryptedContent = if (decryptedContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && rawContent.isNotBlank()) rawContent else null,
+                rawEncryptedReplyContent = if (decryptedReply == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && !rawReplyContent.isNullOrBlank()) rawReplyContent else null
             )
         }
 
@@ -240,7 +313,24 @@ data class PeerMessage(
                     !group.isNullOrBlank() && group != GLOBAL_GROUP_ID -> EncryptionHelper.secretForGroup(group)
                     else -> EncryptionHelper.DEFAULT_SECRET
                 }
+                fun decryptField(raw: String?): String {
+                    val value = raw ?: return ""
+                    if (value.isBlank()) return value
+                    if (decryptFn != null) {
+                        val r = runCatching { decryptFn.invoke(value) }.getOrNull()
+                        if (r != null && r != EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER) return r
+                    }
+                    val r1 = EncryptionHelper.decryptAuto(value, activeSecret)
+                    if (r1 != EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER) return r1
+                    if (activeSecret != EncryptionHelper.DEFAULT_SECRET) {
+                        val r2 = EncryptionHelper.decryptAuto(value, EncryptionHelper.DEFAULT_SECRET)
+                        if (r2 != EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER) return r2
+                    }
+                    return EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER
+                }
 
+                val decryptedContent = decryptField(rawContent)
+                val decryptedReply = rawReplyContent?.let { decryptField(it) }
                 PeerMessage(
                     id = json.optString("id", UUID.randomUUID().toString()),
                     type = json.optString("type", "group"),
@@ -249,20 +339,22 @@ data class PeerMessage(
                     senderUsername = json.optString("senderUsername", ""),
                     targetId = target,
                     groupId = group,
-                    content = EncryptionHelper.decryptAuto(rawContent, activeSecret),
+                    content = decryptedContent,
                     timestamp = json.optLong("timestamp", System.currentTimeMillis()),
                     msgStatus = json.optString("msgStatus", "sent"),
                     isTyping = json.optBoolean("isTyping", false),
                     replyToId = if (json.has("replyToId") && !json.isNull("replyToId")) json.getString("replyToId") else null,
                     replyToName = if (json.has("replyToName") && !json.isNull("replyToName")) json.getString("replyToName") else null,
-                    replyToContent = rawReplyContent?.let { EncryptionHelper.decryptAuto(it, activeSecret) },
+                    replyToContent = decryptedReply,
                     reactions = reactions,
                     nostrEventId = json.optString("nostrEventId", "").takeIf { it.isNotBlank() },
                     outgoingMediaState = json.optString("outgoingMediaState", "").takeIf { it.isNotBlank() },
                     uploadedUrl = json.optString("uploadedUrl", "").takeIf { it.isNotBlank() },
                     localMediaPath = json.optString("localMediaPath", "").takeIf { it.isNotBlank() },
                     mediaError = json.optString("mediaError", "").takeIf { it.isNotBlank() },
-                    mentions = mentions.distinct()
+                    mentions = mentions.distinct(),
+                    rawEncryptedContent = if (decryptedContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && rawContent.isNotBlank()) rawContent else null,
+                    rawEncryptedReplyContent = if (decryptedReply == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && !rawReplyContent.isNullOrBlank()) rawReplyContent else null
                 )
             } catch (_: Exception) {
                 null
