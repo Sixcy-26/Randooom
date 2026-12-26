@@ -115,7 +115,7 @@ object ChatNotifications {
                         key = o.optString("key"),
                         type = o.optString("type", "private"),
                         chatId = o.optString("chatId", ""),
-                        title = o.optString("title", "Randooom"),
+                        title = o.optString("title", "Randooom 2.0"),
                         body = o.optString("body", ""),
                         timestamp = o.optLong("timestamp", System.currentTimeMillis()),
                         isPing = o.optBoolean("isPing", false)
@@ -354,7 +354,7 @@ object ChatNotifications {
     private fun channelLabel(type: String): String = when (normalizeType(type)) {
         "private" -> "Pesan Pribadi"
         "group" -> "Pesan Grup"
-        "global" -> "Pesan Randooom"
+        "global" -> "Pesan Randooom 2.0"
         "cuy" -> "CUY!!"
         else -> "Pesan Chat"
     }
@@ -421,10 +421,10 @@ object ChatNotifications {
 
         val service = NotificationChannel(
             CHANNEL_SERVICE,
-            "Layanan Randooom",
+            "Layanan Randooom 2.0",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Menjaga Randooom tetap aktif"
+            description = "Menjaga Randooom 2.0 tetap aktif"
             setShowBadge(false)
         }
         nm.createNotificationChannel(service)
@@ -433,7 +433,7 @@ object ChatNotifications {
             CHANNEL_UPDATES,
             "Pembaruan Aplikasi",
             NotificationManager.IMPORTANCE_DEFAULT
-        ).apply { description = "Notifikasi ketika versi baru Randooom tersedia" }
+        ).apply { description = "Notifikasi ketika versi baru Randooom 2.0 tersedia" }
         nm.createNotificationChannel(updates)
 
         val callAudioAttrs = AudioAttributes.Builder()
@@ -604,7 +604,7 @@ object ChatNotifications {
         val latest = snapshot.last()
         val distinctRooms = snapshot.map { it.type to it.chatId }.distinct()
         val singleRoom = distinctRooms.size == 1
-        val title = if (singleRoom) latest.title else "${snapshot.size} pesan baru di Randooom"
+        val title = if (singleRoom) latest.title else "${snapshot.size} pesan baru di Randooom 2.0"
         val summaryText = if (singleRoom) {
             "${snapshot.size} pesan belum dibaca"
         } else {
@@ -788,7 +788,7 @@ object ChatNotifications {
         }
         val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.app_logo)
-            .setContentTitle("Update Randooom tersedia")
+            .setContentTitle("Pembaruan Randooom 2.0 tersedia")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
             .setAutoCancel(true)
@@ -820,7 +820,7 @@ object ChatNotifications {
         try { NotificationManagerCompat.from(context).notify(FRIEND_REQUEST_NOTIF_ID + senderUsername.hashCode(), builder.build()) } catch (_: SecurityException) {}
     }
 
-    const val ACTION_DISMISS_UNREAD = "com.sixcy.randooom.action.DISMISS_UNREAD"
+    const val ACTION_DISMISS_UNREAD = "com.sixcy.randooom2.action.DISMISS_UNREAD"
 }
 
 class NotificationDismissReceiver : BroadcastReceiver() {
@@ -831,3 +831,5 @@ class NotificationDismissReceiver : BroadcastReceiver() {
         }
     }
 }
+
+

@@ -87,7 +87,7 @@ class RandooomMessagingService : FirebaseMessagingService() {
         if (roomId.isNotBlank() && ChatNotifications.activeChatType == "group" && ChatNotifications.activeChatId == roomId.lowercase()) {
             return
         }
-        val title = resolveDisplayName(senderPubkey).ifBlank { "Randooom" }
+        val title = resolveDisplayName(senderPubkey).ifBlank { "Randooom 2.0" }
         ChatNotifications.showMessageNotification(
             context = this,
             key = "wake:$roomId:${data["ts"]}",
@@ -201,9 +201,9 @@ class RandooomMessagingService : FirebaseMessagingService() {
         private const val TAG = "RandooomFCM"
         const val PREFS = "randooom_fcm"
         const val KEY_FCM_TOKEN = "fcm_token"
-        const val ACTION_CALL_CANCELLED = "com.sixcy.randooom.action.CALL_CANCELLED"
-        const val ACTION_ACCEPT_CALL = "com.sixcy.randooom.action.ACCEPT_CALL"
-        const val ACTION_DECLINE_CALL = "com.sixcy.randooom.action.DECLINE_CALL"
+        const val ACTION_CALL_CANCELLED = "com.sixcy.randooom2.action.CALL_CANCELLED"
+        const val ACTION_ACCEPT_CALL = "com.sixcy.randooom2.action.ACCEPT_CALL"
+        const val ACTION_DECLINE_CALL = "com.sixcy.randooom2.action.DECLINE_CALL"
         private const val KEY_CANCELLED_CALL_IDS = "cancelled_call_ids"
 
         @Synchronized
@@ -228,3 +228,5 @@ class RandooomMessagingService : FirebaseMessagingService() {
     private fun markCallCancelled(callId: String) = markCallCancelled(this, callId)
     private fun isCallCancelled(callId: String): Boolean = isCallCancelled(this, callId)
 }
+
+

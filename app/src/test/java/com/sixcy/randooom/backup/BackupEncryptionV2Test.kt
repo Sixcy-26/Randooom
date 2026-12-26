@@ -82,4 +82,24 @@ class BackupEncryptionV2Test {
             assertTrue(e.message?.isNotBlank() == true)
         }
     }
+
+    @Test
+    fun decryptBackup_unknownSchema_failsClosed() {
+        val encrypted = BackupEncryptionV2.encryptBackup(
+            passphrase = "CorrectPass123".toCharArray(),
+            ncryptsec = "ncryptsec1dummy",
+            profileJson = "{}",
+            friendsJson = "[]",
+            groupsJson = "[]",
+            chatsJson = "{}"
+        )
+        val container = JSONObject(encrypted)
+        container.put("format", "randooom-backup-v999")
+        try {
+            BackupEncryptionV2.decryptBackup("CorrectPass123".toCharArray(), container.toString())
+            fail("Expected failure for unknown schema")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message?.contains("tidak dikenali", ignoreCase = true) == true)
+        }
+    }
 }

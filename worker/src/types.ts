@@ -1,4 +1,4 @@
-﻿export interface Env {
+export interface Env {
   USER_PRESENCE_DO: DurableObjectNamespace;
   MATCHMAKER_DO: DurableObjectNamespace;
   RANDOM_ROOM_DO: DurableObjectNamespace;
@@ -10,6 +10,7 @@
   FCM_SERVICE_ACCOUNT_JSON: string;
   NIP98_ALLOWED_PUBKEYS?: string;
   ALLOWED_ORIGIN?: string;
+  FIREBASE_PROJECT_ID?: string;
 }
 
 export type Json = Record<string, unknown>;

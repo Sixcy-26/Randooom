@@ -61,7 +61,7 @@ fun FriendsScreen(
             title = { Text("Hapus Teman", fontWeight = FontWeight.Bold) },
             text = {
                 Column {
-                    Text("Hapus ${target.fullName} (@${target.username}) dari Daftar Teman?")
+                    Text("Hapus ${target.fullName.ifBlank { "teman ini" }} dari daftar teman?")
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -102,7 +102,7 @@ fun FriendsScreen(
         AlertDialog(
             onDismissRequest = { chatToClear = null },
             title = { Text("Hapus Riwayat Chat", fontWeight = FontWeight.Bold) },
-            text = { Text("Hapus semua pesan chat dengan ${target.fullName}? Teman tidak akan terhapus dari Daftar Teman.") },
+            text = { Text("Hapus semua pesan chat dengan ${target.fullName.ifBlank { "teman ini" }}? Teman tidak akan dihapus dari daftar teman.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -147,7 +147,7 @@ fun FriendsScreen(
         if (showArchived) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showArchived = false }) {
-                    Text("← Kembali ke Chat Utama")
+                    Text("â† Kembali ke Chat Utama")
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Chat Diarsipkan", fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -404,3 +404,5 @@ fun FriendsScreen(
         }
     }
 }
+
+

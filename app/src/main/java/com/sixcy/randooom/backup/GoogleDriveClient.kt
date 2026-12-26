@@ -19,6 +19,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
+@Deprecated("Google Drive backup dinonaktifkan. Gunakan cadangan PIN Firestore.")
 object GoogleDriveClient {
     private const val TAG = "GoogleDriveClient"
     const val SCOPE_APP_DATA = "https://www.googleapis.com/auth/drive.appdata"
@@ -111,14 +112,16 @@ object GoogleDriveClient {
 
     data class DriveFile(val id: String, val name: String, val sizeBytes: Long, val modifiedTime: String?, val appProperties: Map<String, String> = emptyMap())
 
-    suspend fun listBackups(accessToken: String, pubkeyHash: String): List<DriveFile> = withContext(Dispatchers.IO) {
-        val q = "name contains 'randooom-backup-' and 'appDataFolder' in parents and trashed = false"
-        val url = "=&spaces=appDataFolder&fields=files(id,name,size,modifiedTime,appProperties)&orderBy=modifiedTime desc&pageSize=20"
-        val res = executeWith401Retry(accessToken) { token ->
-            Request.Builder().url(url).addHeader("Authorization", "Bearer ").get().build()
-        } ?: return@withContext emptyList()
-        if (!res.first) return@withContext emptyList()
-        val body = res.second ?: return@withContext emptyList()
+    suspend fun listBackups(accessToken: String, nameFilter: String): List<DriveFile> = withContext(Dispatchers.IO) {
+        val q = "name = '${nameFilter.replace("'", "")}' and 'appDataFolder' in parents and trashed = false"
+        val url = FILES_URL + "?spaces=appDataFolder&q=" + URLEncoder.encode(q, "UTF-8") +
+            "&fields=" + URLEncoder.encode("files(id,name,size,modifiedTime,appProperties)", "UTF-8") +
+            "&orderBy=modifiedTime%20desc&pageSize=10"
+        val res = executeRequestWith401Retry(accessToken, acceptNoBody = false) { token ->
+            Request.Builder().url(url).addHeader("Authorization", "Bearer $token").get().build()
+        }
+        if (!res.success) return@withContext emptyList()
+        val body = res.body ?: return@withContext emptyList()
         val files = runCatching { JSONObject(body).optJSONArray("files") }.getOrNull() ?: return@withContext emptyList()
         buildList {
             for (i in 0 until files.length()) {
@@ -134,24 +137,24 @@ object GoogleDriveClient {
                     appProperties = props
                 ))
             }
-        }.filter { it.id.isNotBlank() && (it.name.contains(pubkeyHash) || it.appProperties["pubkey_hash"] == pubkeyHash) }
+        }.filter { it.id.isNotBlank() }
     }
 
     suspend fun downloadBackup(accessToken: String, fileId: String): String? = withContext(Dispatchers.IO) {
-        val url = "/=media"
-        val res = executeWith401Retry(accessToken) { token ->
-            Request.Builder().url(url).addHeader("Authorization", "Bearer ").get().build()
-        } ?: return@withContext null
-        if (!res.first) return@withContext null
-        res.second
+        val url = "$FILES_URL/${fileId}?alt=media"
+        val res = executeRequestWith401Retry(accessToken, acceptNoBody = false) { token ->
+            Request.Builder().url(url).addHeader("Authorization", "Bearer $token").get().build()
+        }
+        if (!res.success) return@withContext null
+        res.body
     }
 
     suspend fun deleteBackup(accessToken: String, fileId: String): Boolean = withContext(Dispatchers.IO) {
-        val url = "/"
-        val res = executeWith401Retry(accessToken) { token ->
-            Request.Builder().url(url).addHeader("Authorization", "Bearer ").delete().build()
-        } ?: return@withContext false
-        res.first
+        val url = "$FILES_URL/${fileId}"
+        val res = executeRequestWith401Retry(accessToken, acceptNoBody = true) { token ->
+            Request.Builder().url(url).addHeader("Authorization", "Bearer $token").delete().build()
+        }
+        res.success || res.httpCode == 404
     }
 
     /**
@@ -179,11 +182,14 @@ object GoogleDriveClient {
             .build()
 
         val upload = executeRequestWith401Retry(accessToken, acceptNoBody = false) { token ->
-            Request.Builder().url(UPLOAD_MULTIPART_URL).addHeader("Authorization", "Bearer ").post(multipartBody).build()
+            Request.Builder().url(UPLOAD_MULTIPART_URL).addHeader("Authorization", "Bearer $token").post(multipartBody).build()
         }
         if (upload.httpCode == 401) return@withContext UploadResult(false, needsReauth = true)
+        if (upload.httpCode == 403 && (upload.body.orEmpty().contains("storageQuotaExceeded") || upload.body.orEmpty().contains("quotaExceeded"))) {
+            return@withContext UploadResult(false, quotaExceeded = true)
+        }
         if (!upload.success) {
-            Log.w(TAG, "upload failed stage=upload http= bytes=")
+            Log.w(TAG, "upload failed stage=upload http=${upload.httpCode}")
             return@withContext UploadResult(false)
         }
         val newId = runCatching { JSONObject(upload.body.orEmpty()).optString("id") }.getOrNull().orEmpty()
@@ -205,7 +211,7 @@ object GoogleDriveClient {
         UploadResult(true, fileId = newId)
     }
 
-    data class UploadResult(val success: Boolean, val fileId: String? = null, val needsReauth: Boolean = false)
+    data class UploadResult(val success: Boolean, val fileId: String? = null, val needsReauth: Boolean = false, val quotaExceeded: Boolean = false)
 
     private data class RawResult(val success: Boolean, val httpCode: Int, val body: String?)
 
@@ -235,3 +241,4 @@ object GoogleDriveClient {
         return RawResult(false, 401, null)
     }
 }
+

@@ -1,4 +1,4 @@
-package com.sixcy.randooom.ui
+﻿package com.sixcy.randooom.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -93,14 +93,9 @@ fun MembersScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = selected.fullName,
+                        text = selected.fullName.ifBlank { "Pengguna" },
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "@${selected.username}",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
@@ -177,12 +172,12 @@ fun MembersScreen(
                     ) {
                         Column {
                             Text(
-                                text = "Username Anda",
+                                text = "Nama Akun",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
                             )
                             Text(
-                                text = "@${currentUser.username}",
+                                text = currentUser.fullName.ifBlank { currentUser.username.ifBlank { "Pengguna" } },
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -213,7 +208,7 @@ fun MembersScreen(
         Spacer(modifier = Modifier.height(4.dp))
 
         Text(
-            text = "Randooom Users",
+            text = "Pengguna Randooom 2.0",
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface
@@ -280,22 +275,12 @@ fun MembersScreen(
                             Spacer(modifier = Modifier.width(12.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
-                                val displayName = peer.fullName.ifBlank { peer.username.ifBlank { peer.id.take(10) } }
-                                val username = peer.username.trim().removePrefix("@")
+                                val displayName = peer.fullName.ifBlank { peer.username.ifBlank { "Pengguna" } }
                                 Text(
                                     text = displayName,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 15.sp
                                 )
-                                if (username.isNotBlank()) {
-                                    val sameUsernameCount = peers.count { it.username.trim().removePrefix("@").equals(username, true) }
-                                    val usernameLabel = if (sameUsernameCount > 1) "@$username (#${peer.id.take(6)})" else "@$username"
-                                    Text(
-                                        text = usernameLabel,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
                                 Text(
                                     text = "\"${peer.statusMessage}\"",
                                     fontSize = 12.sp,
@@ -324,4 +309,5 @@ fun MembersScreen(
         }
     }
 }
+
 

@@ -1,5 +1,97 @@
 ﻿# Changelog Randooom
 
+## v2.3.6 (Patch Audit: Key Grup, Tahan Kehilangan Ciphertext)
+
+- Bump versi rilis ke `2.3.6` (versionCode 32).
+- **Signing:** debug release keystore dibuat (`keystore/debug-release.keystore`, alias `androiddebugkey`) dan dipakai oleh signing config `debug` untuk build debug maupun release.
+- **Key grup:** `group_key` dan `group_key_request` kini ditolak jika pengirim sudah dikeluarkan (kicked) dari grup.
+- **Permintaan key grup:** dibatasi (cooldown 60 detik per grup) dan dihapus saat key grup tersedia.
+- **Redekripsi ulang:** `redecryptGroupMessagesIfPossible` kini juga mendekripsi isi balasan (`replyToContent`) saat grup key baru tersedia.
+- **Penyimpanan lokal:** ciphertext asli (`rawEncryptedContent` / `rawEncryptedReplyContent`) disimpan di JSON lokal (tidak ke wire) dan dibaca ulang saat memuat pesan; placeholder `[Pesan terenkripsi tidak dapat didekripsi]` tidak lagi menimpa ciphertext asli di penyimpanan lokal.
+
+## v2.3.5 (Build Ulang Rilis)
+
+- Bump versi rilis ke `2.3.5` (versionCode 31).
+- Build APK release ditandatangani dengan debug keystore (konfigurasi project) untuk distribusi internal.
+- Berisi perbaikan dari sesi 2.3.4 yang masih aktif di source (logika grup/reaction/call di ViewModel, resolver emoji, persiapan media aman di PrivateChatScreen, helper media, feedback hapus grup di MainActivity) serta sinkronisasi source stabil.
+
+## v2.3.4 (Perbaikan Grup, Reaksi Emoji, dan Media Kamera)
+
+- **Chat grup:**
+  - Perbaikan pesan grup yang tidak masuk/terlihat saat metadata grup belum tersinkron (`group_sync` terlewat): pesan yang ditujukan ke user tetap diproses, grup placeholder dibuat otomatis, dan membership lokal di-heal bila daftar anggota stale.
+  - Pengiriman pesan/reaksi grup lebih tangguh (fanout per anggota, feedback error saat grup tidak ditemukan).
+  - Panggilan grup diperbaiki agar bisa dimulai/bergabung (inisiasi backend + join LiveKit, state call terhubung, kontrol call overlay aktif; leave/end membersihkan state grup call).
+- **Hapus grup:**
+  - Tambah dialog konfirmasi sebelum hapus grup.
+  - Hasil hapus grup kini menampilkan feedback sukses/gagal (tidak silent); navigasi balik hanya saat hapus berhasil.
+- **Media kamera (anti-OOM/crash):**
+  - Foto kamera/galeri diproses di background: decode dengan downsampling (maks 1600px), koreksi orientasi EXIF, kompres JPEG sebelum kirim.
+  - Video tidak lagi dibaca utuh ke memori/base64 di UI private chat; validasi ukuran video dengan pesan error ramah dan penanganan URI/file sementara yang lebih aman.
+  - Indikator "Menyiapkan media..." saat kompresi/persiapan media.
+- **Reaksi emoji:**
+  - Perbaikan `ReactionEmojiResolver` dan picker reaksi grup yang rusak (mojibake) menjadi emoji Unicode asli.
+  - Reaksi bisa toggle (tap emoji yang sama untuk batal), tampilan jumlah per-emoji konsisten di chat 1-on-1 dan grup.
+
+## v2.3.3 (Cadangan PIN Cloud & Perbaikan Login Ulang)
+
+- **Cadangan akun (PIN):**
+  - Cadangan kunci akun dipindahkan ke Cloud Firestore dengan enkripsi berbasis PIN (tanpa Google Drive).
+  - Saat login ulang di perangkat baru/lama, aplikasi memeriksa cadangan akun dan meminta PIN saat diperlukan agar identitas akun tetap sama.
+- **Keamanan & kompatibilitas:**
+  - Perbaikan kompatibilitas derivasi PIN untuk perangkat Android lama (`minSdk 24`).
+  - Pemulihan kunci lokal dibuat lebih aman saat data lokal rusak/tidak bisa dibuka (fallback ke pemulihan cadangan PIN).
+- **Pembersihan alur lama:**
+  - Penjadwalan/izin Google Drive backup lama dinonaktifkan.
+
+## v2.3.2 (Perbaikan Koneksi Google Drive & Tampilan Nama)
+
+- **Cadangan Google Drive:**
+  - Perbaikan penanganan error saat menghubungkan Google Drive (pesan lebih jelas untuk kasus izin dibatalkan, konfigurasi tidak cocok, atau masalah jaringan).
+- **Tampilan pengguna:**
+  - Layar Pengguna menampilkan nama akun (bukan username teknis).
+  - Teks random chat grup diperbarui.
+
+## v2.3.1 (Perbaikan Nama Profil & Emoji Reaksi)
+
+- **Nama profil/teman:**
+  - Profil pengguna sekarang dipublish otomatis saat sesi aktif (metadata Nostr), sehingga nama akun bisa tampil ke pengguna lain pada namespace `randooom2`.
+  - Perbaikan simpan nama di Pengaturan: nama disinkronkan ke profil lokal, profil Firebase, dan binding backend (best-effort).
+  - Fallback nama yang kosong tidak lagi menampilkan `npub`; diganti label ramah (`Pengguna-xxxxxx`).
+  - Layar Pengguna/Daftar Teman: tampilan username teknis diganti dengan nama akun.
+- **Reaksi chat:**
+  - Perbaikan emoji reaksi yang rusak/mojibake agar tampil sebagai emoji normal.
+
+## v2.3.0 (Randooom 2.0: Firebase Auth, Namespace Nostr Baru, Cadangan Google Drive)
+
+- **Identitas aplikasi baru (side-by-side):**
+  - Nama aplikasi menjadi **Randooom 2.0** dengan `applicationId` baru `com.sixcy.randooom2` (bisa terpasang berdampingan dengan versi lama).
+  - Release tetap ditandatangani dengan debug keystore (konfigurasi build saat ini) untuk distribusi internal.
+- **Login & sesi (Firebase):**
+  - Login/daftar pakai **Email/Password** dan **Google** (Firebase Auth). Tanpa login tamu/anonymous dan tanpa input kunci Nostr di UI.
+  - Identitas chat Nostr (`npub`/`nsec`) tetap internal untuk E2EE; kunci lokal dipisah per akun Firebase (namespace UID) agar tidak tercampur.
+  - Backend/worker mendukung verifikasi Firebase ID Token + endpoint binding Firebase UID ↔ identitas chat (dengan proof kepemilikan kunci), fallback NIP-98 lama dipertahankan sementara.
+- **Isolasi relay Nostr (Randooom 2.0):**
+  - Semua event publish/subscribe pakai namespace tag baru `randooom2` (global/DM/grup/reaksi/typing/presence/profil/teman/media/sinyal panggilan), sehingga tidak bercampur dengan traffic versi lama.
+- **Cadangan chat Google Drive (`appDataFolder`):**
+  - UI Cadangan Chat di Pengaturan: hubungkan Google Drive, cadangkan sekarang, otomatis, ubah kata sandi cadangan, sambung ulang, putuskan, hapus cadangan (konfirmasi).
+  - Backup dienkripsi sisi klien (AES-256-GCM, kata sandi cadangan tidak disimpan plaintext; proteksi lokal pakai Android Keystore). Restore memvalidasi/dekripsi sebelum impor; alur login baru menampilkan pilihan pulihkan/mulai dari awal saat kunci lokal belum ada.
+  - Worker backup punya guard akun Firebase/UID dan status gagal/sambung ulang/kuota ditangani aman.
+- **Pembersihan & keamanan:**
+  - UI backup lokal Nostr/file picker lama dihapus dari Pengaturan (penyimpanan kunci internal E2EE tetap ada).
+  - Perbaikan stabilitas: guard akun worker, pemetaan error Drive (401/403 kuota/404/429/5xx), dan pencegahan pemulihan menimpa state saat validasi gagal.
+
+## v2.2.6 (Perbaikan Nama Profil, DM, dan Kunci Grup)
+
+- **Chat pribadi (DM):**
+  - Memperbaiki pesan DM masuk yang tampil sebagai "[Pesan terenkripsi tidak dapat didekripsi]": saat menerima pesan, aplikasi kini memakai fungsi decrypt yang sesuai (termasuk jalur DM v3) dan fallback kompatibilitas data lama, tanpa menimpa ciphertext asli saat decrypt gagal.
+- **Nama/username teman & user:**
+  - Memperbaiki fetch profil Nostr (kind 0) yang sempat tidak diulang saat relay belum tersambung, sehingga nama/username yang sebelumnya hanya tampil sebagai npub bisa dimuat ulang setelah koneksi relay siap.
+- **Kunci grup (anti split-brain):**
+  - Menambah distribusi kunci grup lewat DM terenkripsi (`group_key`) saat sinkronisasi grup, plus permintaan ulang kunci (`group_key_request`) bila pesan grup gagal didekripsi karena kunci lokal belum ada.
+  - Setelah kunci grup diterima, pesan grup yang gagal didekripsi dicoba didekripsi ulang di memori (ciphertext asli tetap dipertahankan jika masih gagal).
+- **Tes:**
+  - Menambah unit test asimetri DM/grup dua akun (Alice/Bob) untuk arah kirim/terima, self-echo, mixed-case hex, dan kasus kunci grup belum ada tanpa menimpa ciphertext.
+
 ## v2.2.5 (Perbaikan Dekripsi Pesan Setelah Restart)
 
 - **Dekripsi pesan lokal (bug utama):**

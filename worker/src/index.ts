@@ -1,4 +1,5 @@
-﻿import { verifyNip98 } from "./auth/nip98";
+import { verifyNip98 } from "./auth/nip98";
+import { verifyFirebaseIdToken } from "./auth/firebase";
 import { createLiveKitToken } from "./auth/livekit";
 import { err, json, withCors, readJson, normalizePubkey, isHexPubkey, safeString } from "./types";
 import type { Env } from "./types";
@@ -7,6 +8,7 @@ import { MatchmakerDO } from "./do/MatchmakerDO";
 import { RandomRoomDO } from "./do/RandomRoomDO";
 import { CallSessionDO } from "./do/CallSessionDO";
 import { FcmRegistryDO } from "./do/FcmRegistryDO";
+import { PRIVACY_POLICY_HTML } from "./privacyPolicyHtml";
 
 export { UserPresenceDO, MatchmakerDO, RandomRoomDO, CallSessionDO, FcmRegistryDO };
 
@@ -26,9 +28,50 @@ function callStub(env: Env, callId: string) {
   return env.CALL_SESSION_DO.get(env.CALL_SESSION_DO.idFromName(callId));
 }
 
+async function verifyAuthPubkey(request: Request, env: Env, rawBody: string): Promise<{ pubkey: string; uid?: string } | Response> {
+  const auth = request.headers.get("authorization") || "";
+  if (auth.toLowerCase().startsWith("bearer ")) {
+    const fb = await verifyFirebaseIdToken(request, env);
+    if (fb instanceof Response) return fb;
+    // Resolve pubkey from binding
+    const reg = fcmRegistryStub(env);
+    const lookup = await reg.fetch("https://do/firebase-lookup", { method: "POST", body: JSON.stringify({ uid: fb.uid }) });
+    const data = await lookup.json().catch(() => ({} as any)) as any;
+    const pubkey = normalizePubkey(data?.pubkey || "");
+    if (!isHexPubkey(pubkey)) return err("Akun belum terhubung. Silakan masuk ulang.", 401, { code: "FIREBASE_BINDING_NOT_FOUND" });
+    return { pubkey, uid: fb.uid };
+  }
+  const nip = await verifyNip98(new Request(request.url, { method: request.method, headers: request.headers, body: rawBody }), env, rawBody);
+  if (nip instanceof Response) return nip;
+  return { pubkey: nip.pubkey };
+}
+
+async function handleFirebaseBind(request: Request, env: Env): Promise<Response> {
+  const raw = await request.text();
+  const fb = await verifyFirebaseIdToken(request, env);
+  if (fb instanceof Response) return fb;
+  let body: any = {};
+  if (raw) { try { body = JSON.parse(raw); } catch { return err("Invalid JSON body", 400); } }
+  // Proof-of-possession: client sends nostrProof (NIP-98 token) signed by the Nostr key.
+  const proofToken = safeString(body.nostrProof || "", 20000).trim();
+  if (!proofToken) return err("nostrProof required", 400);
+  const proofReq = new Request(request.url, { method: "POST", headers: new Headers({ "authorization": `Nostr ${proofToken}` }), body: raw });
+  const proof = await verifyNip98(proofReq, env, "");
+  if (proof instanceof Response) return proof;
+  const pubkey = proof.pubkey;
+  const npub = safeString(body.npub || "", 200).trim();
+  const displayName = safeString(body.displayName || fb.name || "", 200).trim();
+  const email = safeString(body.email || fb.email || "", 320).trim();
+  const reg = fcmRegistryStub(env);
+  return reg.fetch("https://do/firebase-bind", {
+    method: "POST",
+    body: JSON.stringify({ uid: fb.uid, pubkey, npub, displayName, email }),
+  });
+}
+
 async function handleAuthFcm(request: Request, env: Env): Promise<Response> {
   const raw = await request.text();
-  const authed = await verifyNip98(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
+  const authed = await verifyAuthPubkey(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
   if (authed instanceof Response) return authed;
   let body: any = {};
   if (raw) { try { body = JSON.parse(raw); } catch { return err("Invalid JSON body", 400); } }
@@ -66,7 +109,7 @@ async function handleAuthFcm(request: Request, env: Env): Promise<Response> {
 
 async function handleDeleteFcm(request: Request, env: Env): Promise<Response> {
   const raw = await request.text();
-  const authed = await verifyNip98(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
+  const authed = await verifyAuthPubkey(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
   if (authed instanceof Response) return authed;
   let body: any = {};
   if (raw) { try { body = JSON.parse(raw); } catch { return err("Invalid JSON body", 400); } }
@@ -93,7 +136,7 @@ async function handlePresenceWs(request: Request, env: Env): Promise<Response> {
   // Verify once against the public URL. DO trusts the internal verified header.
   const url = new URL(request.url);
   const target = normalizePubkey(url.searchParams.get("pubkey") || "");
-  const authed = await verifyNip98(request, env, "");
+  const authed = await verifyAuthPubkey(request, env, "");
   if (authed instanceof Response) return authed;
   const owner = target && isHexPubkey(target) ? target : authed.pubkey;
   const role = owner === authed.pubkey ? "owner" : "watcher";
@@ -114,7 +157,7 @@ async function handlePresenceWs(request: Request, env: Env): Promise<Response> {
 async function handleRoomWs(request: Request, env: Env, roomId: string): Promise<Response> {
   // Verify once against the public URL. DO trusts the internal verified header.
   const url = new URL(request.url);
-  const authed = await verifyNip98(request, env, "");
+  const authed = await verifyAuthPubkey(request, env, "");
   if (authed instanceof Response) return authed;
 
   const headers = new Headers(request.headers);
@@ -130,7 +173,7 @@ async function handleRoomWs(request: Request, env: Env, roomId: string): Promise
 
 async function handleMatchmakingJoin(request: Request, env: Env): Promise<Response> {
   const raw = await request.text();
-  const authed = await verifyNip98(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
+  const authed = await verifyAuthPubkey(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
   if (authed instanceof Response) return authed;
   let body: any = {};
   if (raw) { try { body = JSON.parse(raw); } catch { return err("Invalid JSON body", 400); } }
@@ -140,7 +183,7 @@ async function handleMatchmakingJoin(request: Request, env: Env): Promise<Respon
 
 async function handleCallInitiate(request: Request, env: Env): Promise<Response> {
   const raw = await request.text();
-  const authed = await verifyNip98(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
+  const authed = await verifyAuthPubkey(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
   if (authed instanceof Response) return authed;
   let body: any = {};
   if (raw) { try { body = JSON.parse(raw); } catch { return err("Invalid JSON body", 400); } }
@@ -168,7 +211,7 @@ async function handleCallInitiate(request: Request, env: Env): Promise<Response>
 
 async function handleCallAction(request: Request, env: Env, callId: string): Promise<Response> {
   const raw = await request.text();
-  const authed = await verifyNip98(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
+  const authed = await verifyAuthPubkey(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
   if (authed instanceof Response) return authed;
   let body: any = {};
   if (raw) { try { body = JSON.parse(raw); } catch { return err("Invalid JSON body", 400); } }
@@ -182,7 +225,7 @@ async function handleCallAction(request: Request, env: Env, callId: string): Pro
 
 async function handleLiveKitToken(request: Request, env: Env): Promise<Response> {
   const raw = await request.text();
-  const authed = await verifyNip98(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
+  const authed = await verifyAuthPubkey(new Request(request.url, { method: request.method, headers: request.headers, body: raw }), env, raw);
   if (authed instanceof Response) return authed;
   let body: any = {};
   if (raw) { try { body = JSON.parse(raw); } catch { return err("Invalid JSON body", 400); } }
@@ -255,6 +298,8 @@ export default {
         res = json({ ok: true, service: "randooom-backend", ts: Date.now() });
       } else if (method === "POST" && path === "/v1/auth/fcm") {
         res = await handleAuthFcm(request, env);
+      } else if (method === "POST" && path === "/v1/auth/firebase-bind") {
+        res = await handleFirebaseBind(request, env);
       } else if (method === "DELETE" && path === "/v1/auth/fcm") {
         res = await handleDeleteFcm(request, env);
       } else if (method === "GET" && path === "/v1/ws/presence") {
@@ -275,6 +320,14 @@ export default {
         else res = await handleCallAction(request, env, callId);
       } else if (method === "POST" && path === "/v1/livekit/token") {
         res = await handleLiveKitToken(request, env);
+      } else if (method === "GET" && (path === "/privacy-policy" || path === "/privacy")) {
+        res = new Response(PRIVACY_POLICY_HTML, {
+          status: 200,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "public, max-age=300",
+          },
+        });
       } else {
         res = err("Not found", 404);
       }

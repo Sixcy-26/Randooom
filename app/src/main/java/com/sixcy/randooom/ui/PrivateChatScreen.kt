@@ -46,6 +46,7 @@ import androidx.compose.material3.*
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.launch
 import java.io.File
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -164,26 +165,32 @@ fun PrivateChatScreen(
         }
     }
 
+    val scope = rememberCoroutineScope()
+    var isPreparingMedia by remember { mutableStateOf(false) }
+
     val takePhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingPhotoUri
+        pendingPhotoUri = null
         if (success && uri != null) {
-            try {
-                val input = context.contentResolver.openInputStream(uri)
-                val bytes = input?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    if (bitmap != null) {
-                        val out = ByteArrayOutputStream()
-                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
-                        val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                        onSendAttachment("image", "data:image/jpeg;base64,$base64")
+            isPreparingMedia = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val prepared = ChatMediaPreparer.prepareImageFromUri(context, uri)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        onSendAttachment("image", prepared.dataUri)
+                    }
+                }.onFailure { e ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, e.message ?: "Gagal memproses foto", Toast.LENGTH_SHORT).show()
                     }
                 }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Gagal memproses foto: ${e.message}", Toast.LENGTH_SHORT).show()
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { isPreparingMedia = false }
             }
+        } else if (uri != null) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
         }
     }
 
@@ -191,17 +198,24 @@ fun PrivateChatScreen(
         contract = ActivityResultContracts.CaptureVideo()
     ) { success ->
         val uri = pendingVideoUri
+        pendingVideoUri = null
         if (success && uri != null) {
-            try {
-                val input = context.contentResolver.openInputStream(uri)
-                val bytes = input?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    onSendAttachment("video", "data:video/mp4;base64,$base64")
+            isPreparingMedia = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val prepared = ChatMediaPreparer.prepareVideoFromUri(context, uri)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        onSendAttachment("video", prepared.uriString)
+                    }
+                }.onFailure { e ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, e.message ?: "Gagal memproses video", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Gagal mengirim video: ${e.message}", Toast.LENGTH_SHORT).show()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { isPreparingMedia = false }
             }
+        } else if (uri != null) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
         }
     }
 
@@ -209,34 +223,33 @@ fun PrivateChatScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val type = context.contentResolver.getType(uri) ?: ""
-                if (type.startsWith("image/")) {
-                    val input = context.contentResolver.openInputStream(uri)
-                    val bytes = input?.use { it.readBytes() }
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        if (bitmap != null) {
-                            val out = ByteArrayOutputStream()
-                            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
-                            val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                            onSendAttachment("image", "data:image/jpeg;base64,$base64")
-                        } else {
-                            Toast.makeText(context, "Bukan foto.", Toast.LENGTH_SHORT).show()
+            isPreparingMedia = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val type = context.contentResolver.getType(uri) ?: ""
+                    when {
+                        type.startsWith("image/") -> {
+                            val prepared = ChatMediaPreparer.prepareImageFromUri(context, uri)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                onSendAttachment("image", prepared.dataUri)
+                            }
+                        }
+                        type.startsWith("video/") -> {
+                            val prepared = ChatMediaPreparer.prepareVideoFromUri(context, uri)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                onSendAttachment("video", prepared.uriString)
+                            }
+                        }
+                        else -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            Toast.makeText(context, "Pilih foto atau video.", Toast.LENGTH_SHORT).show()
                         }
                     }
-                } else if (type.startsWith("video/")) {
-                    val input = context.contentResolver.openInputStream(uri)
-                    val bytes = input?.use { it.readBytes() }
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                        onSendAttachment("video", "data:video/mp4;base64,$base64")
+                }.onFailure { e ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, e.message ?: "Gagal membuka media", Toast.LENGTH_SHORT).show()
                     }
-                } else {
-                    Toast.makeText(context, "Pilih foto atau video.", Toast.LENGTH_SHORT).show()
                 }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Gagal membuka media: ${e.message}", Toast.LENGTH_SHORT).show()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { isPreparingMedia = false }
             }
         }
     }
@@ -273,7 +286,6 @@ fun PrivateChatScreen(
             launchCamera(pendingCameraIsVideo)
         }
     }
-
     fun saveImageMessage(msg: PeerMessage) {
         try {
             if (!msg.content.startsWith("data:image")) {

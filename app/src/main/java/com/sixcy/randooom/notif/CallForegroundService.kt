@@ -91,8 +91,8 @@ class CallForegroundService : Service() {
 
     companion object {
         private const val NOTIF_ID = 3002
-        const val ACTION_START = "com.sixcy.randooom.action.CALL_FG_START"
-        const val ACTION_STOP = "com.sixcy.randooom.action.CALL_FG_STOP"
+        const val ACTION_START = "com.sixcy.randooom2.action.CALL_FG_START"
+        const val ACTION_STOP = "com.sixcy.randooom2.action.CALL_FG_STOP"
 
         fun start(context: Context, callId: String, mode: String, title: String, text: String) {
             val i = Intent(context, CallForegroundService::class.java).apply {
@@ -111,3 +111,4 @@ class CallForegroundService : Service() {
         }
     }
 }
+

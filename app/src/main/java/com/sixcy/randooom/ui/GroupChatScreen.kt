@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -147,7 +148,7 @@ fun GroupChatScreen(
     onAddMember: ((String) -> Unit)? = null,
     onKickMember: ((String) -> Unit)? = null,
     onAddFriend: ((String) -> Unit)? = null,
-    onSendMessage: (String, String?, String?, String?) -> Unit,
+    onSendMessage: (String, String?, String?, String?) -> Boolean,
     onSendPing: () -> Unit,
     onSendAttachment: (String, String) -> Unit = { _, _ -> },
     onSendReaction: (String, String) -> Unit = { _, _ -> },
@@ -336,6 +337,8 @@ fun GroupChatScreen(
 
     var showClearDialog by remember { mutableStateOf(false) }
     var showGroupInfoDialog by remember { mutableStateOf(false) }
+    var confirmDeleteGroup by remember { mutableStateOf(false) }
+    var confirmLeaveGroup by remember { mutableStateOf(false) }
     var playingVideoUri by remember { mutableStateOf<Uri?>(null) }
     if (showClearDialog) {
         AlertDialog(
@@ -373,13 +376,16 @@ fun GroupChatScreen(
                         items(memberUsers, key = { it.id }) { member ->
                             val isMe = member.id == currentUser?.id?.trim()?.lowercase()
                             val isFriend = member.isFriend
+                            val displayName = member.fullName.ifBlank { member.username.ifBlank { resolveName(member.id) } }
                             Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                                 Text(
-                                    text = member.fullName.ifBlank { member.id.take(8) } + if (isMe) " (Anda)" else "",
+                                    text = displayName + if (isMe) " (Anda)" else "",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Text(text = member.id.take(12) + "...", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (!isMe) {
+                                    Text(text = member.id.take(12) + "...", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (!isMe && !isFriend && onAddFriend != null) {
                                         TextButton(onClick = { onAddFriend(member.id) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
@@ -415,19 +421,59 @@ fun GroupChatScreen(
                 Column {
                     if (canManageGroup && onDeleteGroup != null) {
                         Button(
-                            onClick = { showGroupInfoDialog = false; onDeleteGroup() },
+                            onClick = { showGroupInfoDialog = false; confirmDeleteGroup = true },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                         ) { Text("Hapus Grup") }
                         Spacer(modifier = Modifier.height(6.dp))
                     }
                     Button(
-                        onClick = { showGroupInfoDialog = false; onLeaveGroup() },
+                        onClick = { showGroupInfoDialog = false; confirmLeaveGroup = true },
                         colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Coral)
                     ) { Text("Keluar Grup", color = Color.White) }
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showGroupInfoDialog = false }) { Text("Tutup") }
+            }
+        )
+    }
+
+    if (confirmDeleteGroup && onDeleteGroup != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteGroup = false },
+            title = { Text("Hapus Grup") },
+            text = { Text("Apakah Anda yakin ingin menghapus grup ini? Semua anggota dan riwayat pesan grup akan dihapus.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteGroup = false
+                        onDeleteGroup()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Hapus") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteGroup = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    if (confirmLeaveGroup && onLeaveGroup != null) {
+        AlertDialog(
+            onDismissRequest = { confirmLeaveGroup = false },
+            title = { Text("Keluar Grup") },
+            text = { Text("Apakah Anda yakin ingin keluar dari grup ini?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmLeaveGroup = false
+                        onLeaveGroup()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Coral)
+                ) { Text("Keluar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLeaveGroup = false }) { Text("Batal") }
             }
         )
     }
@@ -473,10 +519,15 @@ fun GroupChatScreen(
                         color = AuroraColors.HeaderInk
                     )
                     val groupStatus = if (isP2pReady) OnlineStatusState.ONLINE_FOREGROUND else OnlineStatusState.OFFLINE
+                    val groupSubtitle = if (memberUsers.isNotEmpty()) {
+                        "${memberUsers.size} anggota • $connectedPeerCount terhubung P2P"
+                    } else {
+                        groupStatus.label
+                    }
                     Text(
-                        text = groupStatus.label,
+                        text = groupSubtitle,
                         fontSize = 11.sp,
-                        color = groupStatus.color
+                        color = if (memberUsers.isNotEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else groupStatus.color
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -488,10 +539,10 @@ fun GroupChatScreen(
                             Icon(Icons.Default.Videocam, contentDescription = "Group Video Call", tint = AuroraColors.HeaderInk)
                         }
                     }
-                    IconButton(onClick = { showClearDialog = true }) {
+                    IconButton(onClick = { showGroupInfoDialog = true }) {
                         Icon(
-                            imageVector = Icons.Default.DeleteSweep,
-                            contentDescription = "Bersihkan Chat",
+                            imageVector = Icons.Default.Info,
+                            contentDescription = "Info grup",
                             tint = AuroraColors.HeaderInk
                         )
                     }
@@ -1019,10 +1070,13 @@ fun GroupChatScreen(
 
                 IconButton(
                     onClick = {
-                        if (inputText.trim().isNotEmpty()) {
-                            onSendMessage(inputText, replyTo?.id, replyTo?.senderName, replyTo?.content)
-                            inputText = ""
-                            replyTo = null
+                        val text = inputText.trim()
+                        if (text.isNotEmpty()) {
+                            val ok = onSendMessage(text, replyTo?.id, replyTo?.senderName, replyTo?.content)
+                            if (ok) {
+                                inputText = ""
+                                replyTo = null
+                            }
                         }
                     },
                     modifier = Modifier

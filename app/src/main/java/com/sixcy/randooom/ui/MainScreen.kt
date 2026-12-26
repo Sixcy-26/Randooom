@@ -1,4 +1,4 @@
-package com.sixcy.randooom.ui
+﻿package com.sixcy.randooom.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,7 +133,7 @@ private fun CenterDockButton(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.app_logo),
-                    contentDescription = "Randooom",
+                    contentDescription = "Randooom 2.0",
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -141,7 +142,7 @@ private fun CenterDockButton(
         Spacer(modifier = Modifier.height(2.dp))
 
         Text(
-            text = "Randooom",
+            text = "Randooom 2.0",
             fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) Color.White else Color.White.copy(alpha = 0.72f)
@@ -227,7 +228,7 @@ fun AuroraBottomDock(
             }
         }
 
-        // Center Floating Glowing Button (Tab 2: Randooom)
+        // Center Floating Glowing Button (Tab 2: Randooom 2.0)
         CenterDockButton(
             selected = selectedTab == 2,
             onClick = { onTabSelected(2) },
@@ -253,7 +254,7 @@ fun MainScreen(
     connectedPeerIds: Set<String>,
     onlineError: String?,
     onDismissError: () -> Unit,
-    onSendGroupMessage: (String, String?, String?, String?) -> Unit,
+    onSendGroupMessage: (String, String?, String?, String?) -> Boolean,
     onSendGroupPing: () -> Unit,
     onSendGroupAttachment: (String, String) -> Unit,
     onSendGroupReaction: (String, String) -> Unit,
@@ -281,7 +282,7 @@ fun MainScreen(
     resolveUsernameOverride: ((String) -> String)? = null,
     resolvePhotoOverride: ((String) -> String?)? = null,
 ) {
-    var selectedTab by remember { mutableIntStateOf(initialTab) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(initialTab) }
     val friends = peers.filter { it.isFriend }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -317,7 +318,7 @@ fun MainScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Image(
                                 painter = painterResource(id = R.drawable.app_header),
-                                contentDescription = "Randooom - Random Group Chat",
+                                contentDescription = "Randooom 2.0",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.height(28.dp)
                             )
@@ -476,3 +477,4 @@ fun MainScreen(
         }
     }
 }
+

@@ -23,7 +23,18 @@ object BackupSnapshotBuilder {
     const val KEY_ACCOUNT_EMAIL = "gdrive_account_email"
     const val DEFAULT_FREQ_HOURS = 24L
 
-    fun accountFileName(pubkeyHex: String): String = "randooom-backup-.rdb"
+    fun accountFileName(pubkeyHex: String): String {
+        val uid = activeFirebaseUidFromAny(pubkeyHex)
+        return "randooom2_backup_${uidHash16(uid)}.json"
+    }
+
+    fun accountFileNameForUid(firebaseUid: String): String = "randooom2_backup_${uidHash16(firebaseUid)}.json"
+
+    fun uidHash16(uid: String): String {
+        val clean = uid.trim()
+        val digest = MessageDigest.getInstance("SHA-256").digest(clean.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) } // 16 hex chars
+    }
 
     fun shortPubkeyHash(pubkeyHex: String): String {
         val clean = pubkeyHex.trim().lowercase()
@@ -36,7 +47,20 @@ object BackupSnapshotBuilder {
         return appPrefs.getString("current_user_id", "")?.trim()?.lowercase().orEmpty()
     }
 
-    fun workName(pubkeyHex: String): String = "randooom_gdrive_auto_backup_"
+    fun activeFirebaseUid(context: Context): String {
+        val appPrefs = context.getSharedPreferences("randooom_prefs", Context.MODE_PRIVATE)
+        return appPrefs.getString("firebase_active_uid", "")?.trim().orEmpty()
+    }
+
+    private fun activeFirebaseUidFromAny(pubkeyOrUid: String): String {
+        val v = pubkeyOrUid.trim()
+        return if (v.startsWith("uid:")) v.removePrefix("uid:") else v
+    }
+
+    fun workName(pubkeyHex: String): String {
+        val uid = activeFirebaseUidFromAny(pubkeyHex)
+        return "com.sixcy.randooom2.drive_backup.${uidHash16(uid)}"
+    }
 
     suspend fun buildEncryptedPayload(
         context: Context,
@@ -216,5 +240,7 @@ enum class DriveBackupStatus {
     SUCCESS,
     FAILED,
     NEEDS_REAUTH,
-    NEEDS_PASSWORD
+    NEEDS_PASSWORD,
+    NEED_RECONNECT,
+    QUOTA_EXCEEDED
 }

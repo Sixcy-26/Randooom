@@ -242,7 +242,13 @@ private fun RandomMessageBubble(
                     }
                     if (msg.reactions.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
-                        Text(msg.reactions.values.groupingBy { it }.eachCount().entries.joinToString(" ") { (e, c) -> if (c > 1) "$e $c" else e }, fontSize = 11.sp)
+                        val reactionText = msg.reactions.values
+                            .map { ReactionEmojiResolver.resolve(it) }
+                            .groupingBy { it }
+                            .eachCount()
+                            .entries
+                            .joinToString(" ") { (e, c) -> if (c > 1) "$e $c" else e }
+                        Text(reactionText, fontSize = 11.sp)
                     }
                 }
             }

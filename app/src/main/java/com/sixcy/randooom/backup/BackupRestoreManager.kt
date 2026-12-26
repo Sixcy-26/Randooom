@@ -55,7 +55,7 @@ object BackupRestoreManager {
         run {
             val clean = JSONArray()
             for (i in 0 until friends.length()) friends.optString(i).trim().lowercase().takeIf { it.isNotBlank() }?.let { clean.put(it) }
-            editor.putString("friends_", clean.toString())
+            editor.putString(acctKey("friends_cache", pubkey), clean.toString())
         }
 
         // groups
@@ -86,5 +86,5 @@ object BackupRestoreManager {
         return RestoreResult(true, "Backup lama (v1/SAF) berhasil dipulihkan.", "v1")
     }
 
-    private fun acctKey(base: String, pubkey: String): String = "_"
+    private fun acctKey(base: String, pubkey: String): String = "${base}_${pubkey}"
 }

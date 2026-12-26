@@ -67,7 +67,7 @@ fun ChatGroupsScreen(
             AuroraCard(modifier = Modifier.fillMaxWidth().clickable { onOpenRandomChat() }) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text("Random Group Chat", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Matchmaking acak lewat backend (Cloudflare). Ketuk untuk cari grup.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Matchmaking Acak Grup, Ketuk untuk cari grup", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -82,7 +82,7 @@ fun ChatGroupsScreen(
                 ) {
                     Text(
                         text = "Belum ada grup. Tekan 'Buat Grup' untuk memulai.",
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 13.sp
                     )
                 }

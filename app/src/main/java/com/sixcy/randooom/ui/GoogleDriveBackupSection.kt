@@ -38,6 +38,7 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
+@Deprecated("Google Drive backup dinonaktifkan.")
 fun GoogleDriveBackupSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -389,3 +390,4 @@ fun GoogleDriveBackupSection() {
         )
     }
 }
+

@@ -1,4 +1,4 @@
-package com.sixcy.randooom.peer
+﻿package com.sixcy.randooom.peer
 
 import android.app.Application
 import android.content.Context
@@ -55,12 +55,15 @@ data class CallUiState(
 )
 
 data class GroupCallUiState(
+    val callId: String = "",
     val groupId: String = "",
     val groupName: String = "",
     val isVideo: Boolean = false,
-    val status: String = "active",
+    val status: String = "active", // ringing, connecting, connected, ended, failed
     val participants: Map<String, String> = emptyMap(),
-    val speakingPeerIds: Set<String> = emptySet()
+    val speakingPeerIds: Set<String> = emptySet(),
+    val isMuted: Boolean = false,
+    val isSpeakerOn: Boolean = false
 )
 
 data class ChatThreadMetadata(
@@ -100,7 +103,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val nostrClient = NostrNativeClient()
-    private val backend by lazy { RandooomBackend(signerProvider = { nostrSigner }) }
+    private val backend by lazy { RandooomBackend(signerProvider = { nostrSigner }, firebaseTokenProvider = { runCatching { val task = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.getIdToken(false) ?: return@runCatching null; com.google.android.gms.tasks.Tasks.await(task).token }.getOrNull() }) }
     private val presenceSocketClient by lazy {
         PresenceSocketClient(
             backend = backend,
@@ -349,10 +352,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     }
     private fun shortNpub(pubkeyHex: String): String {
         val pk = normalizePubkeyHex(pubkeyHex)
-        return runCatching {
-            val npub = com.sixcy.randooom.nostr.Nip19.npub(pk)
-            npub.take(12) + "…" + npub.takeLast(6)
-        }.getOrDefault(pk.take(8))
+        val short = pk.take(6).ifBlank { "baru" }
+        return "Pengguna-" + short
     }
     private fun logProfileDiag(pubkey: String, source: String, status: String, hasName: Boolean, hasUsername: Boolean, hasPicture: Boolean) {
         Log.i("NostrProfile", "pubkey=${normalizePubkeyHex(pubkey).take(8)} source=$source status=$status hasName=$hasName hasUsername=$hasUsername hasPicture=$hasPicture")
@@ -371,12 +372,14 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         return System.currentTimeMillis() - last > 60_000L
     }
     private fun requestKind0Profiles(pubkeys: Collection<String>) {
+        if (!nostrClient.hasConnectedRelay()) return
         val targets = pubkeys.map { normalizePubkeyHex(it) }
             .filter { isHexPubkey64(it) && shouldFetchProfile(it) && profileFetchInFlight.add(it) }
             .distinct()
         if (targets.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                if (!nostrClient.hasConnectedRelay()) return@launch
                 val now = System.currentTimeMillis()
                 targets.forEach { profileLastFetchMs[it] = now }
                 logProfileDiag(targets.first(), "relay", "request_sent_batch_n=${targets.size}", false, false, false)
@@ -487,6 +490,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var isLoggingOut: Boolean = false
 
     private val processedEventIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val deletedGroupIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
     fun resolvePubkeyHex(input: String): String? {
         val clean = input.trim().lowercase()
@@ -642,7 +646,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private fun isGlobalChatMessage(msg: PeerMessage): Boolean {
         val gid = msg.groupId?.trim().orEmpty()
         val target = msg.targetId?.trim().orEmpty()
-        val isGlobalRoom = gid.isEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID
+        val isGlobalRoom = PeerMessage.isGlobalGroupId(gid)
         return target.isEmpty() && isGlobalRoom && msg.type in GLOBAL_CHAT_MESSAGE_TYPES
     }
 
@@ -689,7 +693,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     ?: throw IllegalStateException("Kunci privat tidak tersedia")
                 ; { plain -> EncryptionHelper.encryptDm(plain, priv, myPub, target) }
             }
-            groupId.isNotBlank() && groupId != PeerMessage.GLOBAL_GROUP_ID -> {
+            groupId.isNotBlank() && !PeerMessage.isGlobalGroupId(groupId) -> {
                 val gk = groupKeyManager.getOrCreate(groupId, myPub)
                 val aad = EncryptionHelper.aadForGroup(groupId, gk.version, myPub)
                 val keyCopy = gk.key.copyOf()
@@ -720,7 +724,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            groupId.isNotBlank() && groupId != PeerMessage.GLOBAL_GROUP_ID -> {
+            groupId.isNotBlank() && !PeerMessage.isGlobalGroupId(groupId) -> {
                 val gk = groupKeyManager.load(groupId, myPub)
                 val legacy = { c: String -> EncryptionHelper.decryptAuto(c, EncryptionHelper.secretForGroup(groupId)) }
                 if (gk == null) return legacy
@@ -764,13 +768,32 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun buildSignedAppEvent(msg: PeerMessage, prebuiltWireJson: String? = null): org.json.JSONObject? {
         return try {
-            val tag = if (isGlobalChatMessage(msg)) globalChatTag() else NostrSignerManager.APP_TAG
+            val isGlobal = isGlobalChatMessage(msg)
+            val tag = if (isGlobal) globalChatTag() else NostrSignerManager.APP_TAG
             val targetPubKey = msg.targetId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val groupId = msg.groupId?.trim().orEmpty()
+            val subtypeTag = when {
+                msg.type == "reaction" -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_REACTION
+                msg.type == "typing" -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_TYPING
+                msg.type == "group_key" || msg.type == "group_key_request" -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_GROUP_KEY
+                msg.type.startsWith("group_") -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_GROUP
+                msg.type.startsWith("call_") || msg.type == "call_invite" -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_CALL
+                msg.type.startsWith("friend_") -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_FRIEND
+                msg.type == "profile" || msg.type == "presence" -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_PROFILE
+                isGlobal -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_GLOBAL
+                !targetPubKey.isNullOrBlank() -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_DM
+                groupId.isNotBlank() && !PeerMessage.isGlobalGroupId(groupId) -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_GROUP
+                else -> com.sixcy.randooom.nostr.RandooomProtocol.TAG_DM
+            }
+            val extraTags = mutableListOf(arrayOf("t", subtypeTag))
+            if (msg.type == "image" || msg.type == "video" || msg.type == "file" || msg.type == "audio") {
+                extraTags.add(arrayOf("t", com.sixcy.randooom.nostr.RandooomProtocol.TAG_MEDIA))
+            }
             val wireJson = prebuiltWireJson ?: run {
                 val encFn = try { messageEncryptFn(msg) } catch (_: Exception) { return null } // fail closed
                 msg.toWireJson(encryptFn = encFn)
             }
-            nostrSigner.signAppMessage(wireJson, msg.timestamp / 1000L, tag, targetPubKey, msg.mentions)
+            nostrSigner.signAppMessage(wireJson, msg.timestamp / 1000L, tag, targetPubKey, msg.mentions, extraTags)
         } catch (e: Exception) {
             Log.w("PeerViewModel", "buildSignedAppEvent failed type=${msg.type}: ${e.message}", e)
             null
@@ -1306,7 +1329,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
         val g = ChatGroup.fromJson(content) ?: return
         if (myId.isNotEmpty()) {
-            if (g.memberIds.contains(myId)) {
+            if (deletedGroupIds.contains(g.id)) {
+                // Tombstone: grup yang sudah dihapus tidak boleh dihidupkan lagi
+                // oleh event metadata grup yang datang belakangan dari relay.
+                _chatGroups.update { list -> list.filterNot { it.id == g.id } }
+                saveChatGroups()
+            } else if (g.memberIds.contains(myId)) {
                 _chatGroups.update { list ->
                     val exists = list.any { it.id == g.id }
                     if (exists) list.map { if (it.id == g.id) g else it } else list + g
@@ -1568,12 +1596,34 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadChatGroups() {
+        // Restore tombstone group ids (grup yang sudah dihapus).
+        try {
+            val tombStr = prefs.getString(acctKey("deleted_group_ids"), null)
+            if (tombStr != null) {
+                val arr = JSONArray(tombStr)
+                for (i in 0 until arr.length()) {
+                    val id = arr.getString(i)
+                    if (id.isNotBlank()) deletedGroupIds.add(id)
+                }
+            }
+        } catch (_: Exception) { /* ignore */ }
         val jsonStr = prefs.getString(acctKey("chat_groups"), null) ?: return
         try {
             val myId = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
             val arr = JSONArray(jsonStr)
             val list = (0 until arr.length()).mapNotNull { ChatGroup.fromJson(arr.getString(it)) }
-            _chatGroups.value = if (myId.isNotEmpty()) list.filter { it.memberIds.contains(myId) } else list
+            val visible = if (myId.isNotEmpty()) list.filter { it.memberIds.contains(myId) } else list
+            _chatGroups.value = visible.filter { !deletedGroupIds.contains(it.id) }
+        } catch (_: Exception) { /* ignore */ }
+    }
+
+    private fun addDeletedGroupId(groupId: String) {
+        if (groupId.isBlank()) return
+        deletedGroupIds.add(groupId)
+        try {
+            val arr = JSONArray()
+            deletedGroupIds.forEach { arr.put(it) }
+            prefs.edit().putString(acctKey("deleted_group_ids"), arr.toString()).apply()
         } catch (_: Exception) { /* ignore */ }
     }
 
@@ -1745,6 +1795,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private fun stopDirectoryListeners() { /* no-op for Nostr */ }
 
     private fun broadcastProfilePresence(online: Boolean) {
+        publishNostrProfileMetadata(online)
         publishPresenceStatus(force = true)
     }
 
@@ -1852,6 +1903,182 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Dipanggil setelah login Firebase berhasil.
+     * - Mengikat sesi lokal ke UID Firebase (penyimpanan Nostr lokal per UID).
+     * - Membuat/memuat identitas Nostr lokal secara otomatis (tanpa menampilkan kunci ke user).
+     * - Memuat profil lokal & menghubungkan presence/chat.
+     */
+    fun nostrSignerSwitchAccount(firebaseUid: String) {
+        nostrSigner.switchAccount(firebaseUid)
+    }
+
+    fun generateNostrKeyMaterial(): Pair<String, String> = nostrSigner.generateKeyMaterial()
+
+    fun getLocalNpubOrEmpty(): String = runCatching { nostrSigner.npub() }.getOrDefault("")
+    fun getLocalNsecOrNull(): String? = runCatching { nostrSigner.nsec() }.getOrNull()
+
+    fun importNsecOrHexForUid(firebaseUid: String, nsecOrHex: String): String =
+        nostrSigner.importNsecOrHexForUid(firebaseUid, nsecOrHex)
+
+    suspend fun bindFirebaseSessionAwait(firebaseUid: String, displayName: String, email: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            withContext(Dispatchers.Main) { bindFirebaseSession(firebaseUid, displayName, email) }
+            val uid = firebaseUid.trim()
+            val npub = runCatching { nostrSigner.npub() }.getOrDefault("")
+            if (uid.isNotBlank() && npub.isNotBlank()) {
+                runCatching { backend.registerFirebaseBinding(uid = uid, npub = npub, displayName = displayName, email = email) }.getOrThrow()
+            }
+        }
+    }
+
+    fun bindFirebaseSession(firebaseUid: String, displayName: String, email: String) {
+        val uid = firebaseUid.trim()
+        if (uid.isBlank()) return
+        val previousUid = prefs.getString("firebase_active_uid", null)
+        if (previousUid != null && previousUid != uid) {
+            // Ganti akun Firebase: bersihkan state in-memory akun sebelumnya.
+            resetInMemoryStateForAccountSwitch()
+        }
+        prefs.edit().putString("firebase_active_uid", uid).apply()
+        runCatching { nostrSigner.switchAccount(uid) }
+
+        val pubkeyHex = runCatching { nostrSigner.pubKeyHex() }.getOrDefault("")
+        if (pubkeyHex.isBlank()) {
+            android.util.Log.w("AUTH_GATE", "bindFirebaseSession: kunci lokal belum siap; menunggu gate")
+            return
+        }
+
+        val existing = _currentUser.value
+        if (existing != null && existing.id.equals(pubkeyHex, true)) {
+            // Sudah sesi yang sama.
+            val fbName = displayName.trim()
+            if (fbName.isNotBlank() && existing.fullName.isBlank()) {
+                updateFullName(fbName)
+            } else {
+                // pastikan profil tetap terpublikasi
+                broadcastProfilePresence(true)
+            }
+            return
+        }
+
+        val acctName = prefs.getString(acctKey("current_fullname", pubkeyHex), null)?.trim().orEmpty()
+        val acctStatus = prefs.getString(acctKey("current_status", pubkeyHex), null)?.trim().orEmpty()
+        val acctPhoto = prefs.getString(acctKey("current_photo_base64", pubkeyHex), null)
+        val name = when {
+            acctName.isNotBlank() -> acctName
+            displayName.isNotBlank() -> displayName.trim()
+            email.isNotBlank() -> email.substringBefore('@')
+            else -> "Pengguna Randooom 2.0"
+        }
+        val username = prefs.getString(acctKey("current_username", pubkeyHex), null)?.trim().orEmpty()
+            .ifBlank { pubkeyHex.take(8) }
+
+        val user = PeerUser(
+            id = pubkeyHex,
+            username = username,
+            fullName = name,
+            statusMessage = acctStatus,
+            isOnline = true,
+            photoBase64 = acctPhoto
+        )
+        _currentUser.value = user
+        cacheAccount(user)
+        prefs.edit()
+            .putString("current_user_id", pubkeyHex)
+            .putString(acctKey("current_fullname", pubkeyHex), name)
+            .putString(acctKey("current_username", pubkeyHex), username)
+            .apply()
+
+        _friendRequests.value = loadFriendRequests(pubkeyHex)
+        loadChatHistory()
+        loadChatGroups()
+        loadGroupChatHistory()
+        initPeerEngineIfReady()
+        connectToOnlinePeers()
+        broadcastProfilePresence(true)
+
+        // Best-effort: catat binding uid<->npub ke backend (tanpa nsec)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { backend.registerFirebaseBinding(uid = uid, npub = nostrSigner.npub(), displayName = name, email = email) }
+        }
+    }
+
+    fun getFirebaseActiveUid(): String? = prefs.getString("firebase_active_uid", null)
+
+    fun hasLocalNostrKeyForUid(firebaseUid: String): Boolean {
+        return runCatching { nostrSigner.hasLocalKeyForUid(firebaseUid) }.getOrDefault(false)
+    }
+
+    fun isRestoreDecisionDone(firebaseUid: String): Boolean {
+        return prefs.getBoolean("restore_decision_done_$firebaseUid", false)
+    }
+
+    fun markRestoreDecisionDone(firebaseUid: String) {
+        prefs.edit().putBoolean("restore_decision_done_$firebaseUid", true).apply()
+    }
+
+    suspend fun restoreAccountFromDrivePayload(
+        firebaseUid: String,
+        passphrase: CharArray,
+        rawPayload: String,
+        email: String,
+        displayName: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val uid = firebaseUid.trim()
+            require(uid.isNotBlank()) { "Sesi akun tidak valid." }
+            val decrypted = com.sixcy.randooom.backup.BackupEncryptionV2.decryptBackup(passphrase, rawPayload)
+            val ncryptsec = decrypted.optString("ncryptsec", "").trim()
+            require(ncryptsec.isNotBlank()) { "File cadangan tidak berisi kunci akun yang valid." }
+
+            // Dekripsi ncryptsec (NIP-49) dengan kata sandi yang sama.
+            val privHex = com.sixcy.randooom.nostr.KeyEncryption.decryptToPrivKeyHex(ncryptsec, passphrase, getApplication())
+            require(privHex.isNotBlank()) { "Kunci akun tidak valid." }
+
+            // Validasi/import atomik ke namespace UID Firebase.
+            nostrSigner.importPrivateKeyHexForUid(uid, privHex)
+
+            // Tentukan pubkey hasil impor.
+            // switchAccount akan memuat kunci yang sudah tersimpan (tidak membuat baru).
+            nostrSigner.switchAccount(uid)
+            val pubkeyHex = nostrSigner.pubKeyHex().trim().lowercase()
+            require(pubkeyHex.isNotBlank()) { "Gagal memuat akun hasil pemulihan." }
+
+            // Terapkan snapshot profil/chat ke prefs lokal untuk pubkey ini.
+            val restoreResult = com.sixcy.randooom.backup.BackupRestoreManager.restoreFromPayload(
+                getApplication(), rawPayload, passphrase, pubkeyHex
+            )
+            if (!restoreResult.success) error(restoreResult.message)
+
+            // Simpan kata sandi cadangan terenkripsi lokal (Keystore) untuk auto-backup perangkat ini.
+            runCatching {
+                com.sixcy.randooom.backup.BackupEncryptionV2.saveSecureLocal(getApplication(), pubkeyHex, "autobackup_pass", String(passphrase))
+            }
+
+            // Simpan metadata/status lokal.
+            getApplication<Application>().getSharedPreferences(com.sixcy.randooom.backup.BackupSnapshotBuilder.PREFS_BACKUP, Context.MODE_PRIVATE).edit()
+                .putBoolean(com.sixcy.randooom.backup.BackupSnapshotBuilder.KEY_CONNECTED, true)
+                .putString(com.sixcy.randooom.backup.BackupSnapshotBuilder.KEY_STATUS, com.sixcy.randooom.backup.DriveBackupStatus.SUCCESS.name)
+                .putLong(com.sixcy.randooom.backup.BackupSnapshotBuilder.KEY_LAST_TIME, System.currentTimeMillis())
+                .remove(com.sixcy.randooom.backup.BackupSnapshotBuilder.KEY_LAST_ERROR)
+                .apply()
+            prefs.edit().putString("firebase_active_uid", uid).apply()
+            markRestoreDecisionDone(uid)
+
+            // Bind sesi lokal + backend.
+            withContext(Dispatchers.Main) {
+                bindFirebaseSession(uid, displayName, email)
+            }
+
+            runCatching {
+                com.sixcy.randooom.backup.DriveBackupWorker.schedule(getApplication(), pubkeyHex)
+            }
+
+            pubkeyHex
+        }
+    }
+
     fun createOrLoginProfile(fullName: String, username: String, onResult: (Boolean, String?) -> Unit) {
         val cleanFullName = fullName.trim()
         val cleanUsername = username.trim().lowercase()
@@ -1937,7 +2164,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val capturedEpoch = bumpSessionEpoch("logout")
         Log.i("PRESENCE_LOGOUT", "[PRESENCE_LOGOUT] start old=${oldPubkey.take(8)} epoch=$capturedEpoch")
 
-        // 1) Sign OFFLINE presence synchronously with OLD account key BEFORE clearKeys()/close.
+        // 1) Tandai offline secara sinkron dengan kunci akun lama SEBELUM koneksi diputus.
         val signedOfflineEvent = if (oldUser != null) {
             runCatching {
                 nostrSigner.signPresenceEvent(
@@ -2056,6 +2283,22 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         cacheAccount(updated)
         prefs.edit().putString(acctKey("current_fullname"), cleanName).apply()
         broadcastProfilePresence(true)
+
+        // Sinkronkan nama ke Firebase Auth & backend binding (best-effort).
+        runCatching {
+            val fbUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+            if (fbUser != null) {
+                val req = com.google.firebase.auth.UserProfileChangeRequest.Builder().setDisplayName(cleanName).build()
+                fbUser.updateProfile(req)
+            }
+        }
+        val uid = getFirebaseActiveUid()
+        if (!uid.isNullOrBlank()) {
+            val email = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email.orEmpty() }.getOrDefault("")
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { backend.registerFirebaseBinding(uid = uid, npub = nostrSigner.npub(), displayName = cleanName, email = email) }
+            }
+        }
     }
 
     fun updateProfilePhoto(photoBase64: String) {
@@ -2138,7 +2381,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private fun canonicalMsgKey(msg: PeerMessage): String {
         val nid = msg.nostrEventId?.trim()?.lowercase().orEmpty()
         if (nid.isNotEmpty()) return "n:$nid"
-        return "m:${'$'}{msg.id.trim()}"
+        return "m:" + msg.id.trim()
     }
 
     private fun sortMessagesDeterministic(list: List<PeerMessage>): List<PeerMessage> {
@@ -2180,8 +2423,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendGroupMessage(text: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
-        sendGlobalGroupMessage(type = "group", content = text.trim(), replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
+    fun sendGroupMessage(text: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null): Boolean {
+        return sendGlobalGroupMessage(type = "group", content = text.trim(), replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
     }
 
     fun sendGlobalGroupPing() { sendGlobalGroupMessage(type = "ping", content = "CUY!!") }
@@ -2212,21 +2455,25 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         return out.toList()
     }
 
-    private fun sendGlobalGroupMessage(type: String, content: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
-        val user = _currentUser.value ?: return
-        val cleanContent = content.trim(); if (cleanContent.isEmpty()) return
+    private fun sendGlobalGroupMessage(type: String, content: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null): Boolean {
+        val user = _currentUser.value ?: return false
+        val cleanContent = content.trim(); if (cleanContent.isEmpty()) return false
         val mentions = computeMentions(cleanContent)
         val msg = PeerMessage(type = type, senderId = user.id, senderName = user.fullName, senderUsername = user.username, content = cleanContent, replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent, mentions = mentions)
         if (type == "image" || type == "video") {
             runCatching { MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, type, cleanContent) }
         }
         val added = addGlobalGroupMessage(msg)
-        if (added) saveChatHistory()
+        if (added) {
+            // Simpan hanya saat list pesan berubah (penambahan valid).
+            saveChatHistory()
+        }
         val eventId = publishViaNostr(msg)
         if (added && !eventId.isNullOrBlank()) {
             _groupMessages.update { current -> current.map { if (it.id == msg.id) it.copy(nostrEventId = eventId) else it } }
             saveChatHistory()
         }
+        return true
     }
 
     fun createGroup(name: String, memberIds: List<String>, onResult: (Boolean, String?) -> Unit) {
@@ -2259,8 +2506,90 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
         group.memberIds.filter { it != user.id.lowercase() }.forEach { memberId ->
             publishViaNostr(PeerMessage(type = extraType, senderId = user.id, senderName = user.fullName, senderUsername = user.username, targetId = memberId, groupId = group.id, content = payload.toString()))
+            publishGroupKeyToMember(group.id, memberId)
         }
         publishNostrGroupMetadata(group)
+    }
+
+    private fun publishGroupKeyToMember(groupId: String, targetMemberId: String) {
+        val user = _currentUser.value ?: return
+        val me = normalizePubkeyHex(user.id)
+        val target = normalizePubkeyHex(targetMemberId)
+        if (me.isBlank() || target.isBlank() || target == me) return
+        val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: return
+        if (!group.memberIds.map { normalizePubkeyHex(it) }.contains(me)) return
+        val gk = runCatching { groupKeyManager.getOrCreate(groupId, me) }.getOrNull() ?: return
+        val payload = JSONObject().apply {
+            put("groupId", groupId)
+            put("keyVersion", gk.version)
+            put("keyB64", android.util.Base64.encodeToString(gk.key, android.util.Base64.NO_WRAP))
+        }
+        val msg = PeerMessage(
+            type = "group_key",
+            senderId = me,
+            senderName = user.fullName,
+            senderUsername = user.username,
+            targetId = target,
+            groupId = groupId,
+            content = payload.toString()
+        )
+        publishViaNostr(msg)
+        gk.key.fill(0)
+    }
+
+    private val groupKeyRequestLastMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun requestGroupKey(groupId: String) {
+        val now = System.currentTimeMillis()
+        val last = groupKeyRequestLastMs[groupId] ?: 0L
+        if (now - last < 60_000L) return
+        groupKeyRequestLastMs[groupId] = now
+        val user = _currentUser.value ?: return
+        val me = normalizePubkeyHex(user.id)
+        val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: return
+        val target = group.effectiveAdminIds().firstOrNull { normalizePubkeyHex(it) != me }
+            ?: group.memberIds.map { normalizePubkeyHex(it) }.firstOrNull { it != me && it.isNotBlank() }
+            ?: return
+        val payload = JSONObject().apply { put("groupId", groupId); put("requester", me) }
+        val msg = PeerMessage(type = "group_key_request", senderId = me, senderName = user.fullName, senderUsername = user.username, targetId = target, groupId = groupId, content = payload.toString())
+        publishViaNostr(msg)
+    }
+
+    private fun redecryptGroupMessagesIfPossible(groupId: String) {
+        val gid = groupId.trim()
+        val me = normalizePubkeyHex(_currentUser.value?.id.orEmpty())
+        if (gid.isBlank() || me.isBlank()) return
+        val gk = groupKeyManager.load(gid, me) ?: return
+        groupKeyRequestLastMs.remove(gid) // key available; requests no longer needed
+        val keyCopy = gk.key.copyOf()
+        fun dec(msg: PeerMessage, raw: String): String? {
+            if (!raw.startsWith(EncryptionHelper.V3_GCM_PREFIX)) return null
+            val sender = normalizePubkeyHex(msg.senderId)
+            val aad1 = EncryptionHelper.aadForGroup(gid, gk.version, sender.ifBlank { me })
+            val aad2 = EncryptionHelper.aadForGroup(gid, gk.version, me)
+            return runCatching { EncryptionHelper.decryptV3Gcm(raw, keyCopy, aad1) }
+                .recoverCatching { EncryptionHelper.decryptV3Gcm(raw, keyCopy, aad2) }
+                .getOrNull()
+        }
+        var listChanged = false
+        _groupChatMessages.update { current ->
+            val list = current[gid] ?: return@update current
+            val updated = list.map { msg ->
+                val contentPlain = if (msg.content == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && !msg.rawEncryptedContent.isNullOrBlank()) dec(msg, msg.rawEncryptedContent) else null
+                val replyPlain = if (msg.replyToContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && !msg.rawEncryptedReplyContent.isNullOrBlank()) dec(msg, msg.rawEncryptedReplyContent) else null
+                if (contentPlain == null && replyPlain == null) return@map msg
+                listChanged = true
+                msg.copy(
+                    content = contentPlain ?: msg.content,
+                    rawEncryptedContent = if (contentPlain != null) null else msg.rawEncryptedContent,
+                    replyToContent = replyPlain ?: msg.replyToContent,
+                    rawEncryptedReplyContent = if (replyPlain != null) null else msg.rawEncryptedReplyContent
+                )
+            }
+            if (listChanged) current + (gid to updated) else current
+        }
+        keyCopy.fill(0)
+        if (listChanged) saveGroupChatHistory()
     }
 
     fun inviteToGroup(groupId: String, friendIds: List<String>, onResult: (Boolean, String?) -> Unit) {
@@ -2297,7 +2626,16 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val me = _currentUser.value?.id?.trim()?.lowercase().orEmpty()
         val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: run { onResult(false, "Grup tidak ditemukan."); return }
         if (!group.isAdmin(me)) { onResult(false, "Hanya admin yang bisa menghapus grup."); return }
-        broadcastGroupSync(group, extraType = "group_delete")
+        // Hapus id admin dari payload broadcast supaya device lain tidak
+        // meyakini metadata grup yang masih mencakup admin (re-add bug).
+        val broadcastGroup = group.copy(
+            memberIds = group.memberIds.filter { it != me },
+            adminIds = group.effectiveAdminIds().filter { it != me }
+        )
+        // Tombstone: grup yang dihapus tidak boleh dihidupkan lagi oleh event
+        // metadata grup dari relay (processIncomingNostrGroup).
+        addDeletedGroupId(groupId)
+        broadcastGroupSync(broadcastGroup, extraType = "group_delete")
         _chatGroups.update { list -> list.filterNot { it.id == groupId } }
         saveChatGroups()
         _groupChatMessages.update { it - groupId }
@@ -2346,27 +2684,41 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         onResult(true, null)
     }
 
-    fun sendGroupChatMessage(groupId: String, text: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
-        sendNamedGroupMessage(groupId = groupId, type = "group", content = text.trim(), replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
+    fun sendGroupChatMessage(groupId: String, text: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null): Boolean {
+        return sendNamedGroupMessage(groupId = groupId, type = "group", content = text.trim(), replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
     }
-    fun sendGroupChatPing(groupId: String) { sendNamedGroupMessage(groupId = groupId, type = "ping", content = "CUY!!") }
-    fun sendGroupChatMedia(groupId: String, type: String, content: String) {
-        val cleanType = if (type == "video") "video" else "image"; val cleanContent = content.trim(); if (cleanContent.isEmpty()) return
-        sendNamedGroupMessage(groupId = groupId, type = cleanType, content = cleanContent)
+    fun sendGroupChatPing(groupId: String): Boolean { return sendNamedGroupMessage(groupId = groupId, type = "ping", content = "CUY!!") }
+    fun sendGroupChatMedia(groupId: String, type: String, content: String): Boolean {
+        val cleanType = if (type == "video") "video" else "image"; val cleanContent = content.trim(); if (cleanContent.isEmpty()) return false
+        return sendNamedGroupMessage(groupId = groupId, type = cleanType, content = cleanContent)
     }
 
-    private fun sendNamedGroupMessage(groupId: String, type: String, content: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null) {
-        val user = _currentUser.value ?: return
+    private fun sendNamedGroupMessage(groupId: String, type: String, content: String, replyToId: String? = null, replyToName: String? = null, replyToContent: String? = null): Boolean {
+        val user = _currentUser.value ?: return false
         val cleanGroupId = groupId.trim(); val cleanContent = content.trim()
-        if (cleanGroupId.isEmpty() || cleanContent.isEmpty()) return
-        val group = _chatGroups.value.firstOrNull { it.id == cleanGroupId } ?: return
+        if (cleanGroupId.isEmpty() || cleanContent.isEmpty()) return false
+        val group = _chatGroups.value.firstOrNull { it.id == cleanGroupId }
+        if (group == null) {
+            Log.w("PeerViewModel", "sendNamedGroupMessage: group not found id=$cleanGroupId")
+            _onlineError.value = "Grup tidak ditemukan. Coba buka ulang grup."
+            return false
+        }
         val msg = PeerMessage(type = type, groupId = cleanGroupId, senderId = user.id, senderName = user.fullName, senderUsername = user.username, content = cleanContent, replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
         if (type == "image" || type == "video") {
             runCatching { MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, type, cleanContent) }
         }
         val added = addGroupChatMessage(cleanGroupId, msg)
-        if (added) saveGroupChatHistory()
-        group.memberIds.filter { it != user.id }.forEach { memberId -> publishViaNostr(msg.copy(targetId = memberId)) }
+        if (added) {
+            // Simpan hanya saat list pesan berubah (penambahan valid).
+            saveGroupChatHistory()
+        }
+        val targets = group.memberIds.filter { it.isNotBlank() && it != user.id }
+        if (targets.isEmpty()) {
+            Log.w("PeerViewModel", "sendNamedGroupMessage: no target members for group=$cleanGroupId")
+        }
+        targets.forEach { memberId -> publishViaNostr(msg.copy(targetId = memberId)) }
+        // true meski dedup (message sudah ada) agar UI tetap menganggap kirim berhasil.
+        return true
     }
     fun sendPrivateMessage(
         targetPeerId: String,
@@ -2608,10 +2960,15 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyPrivateReaction(friendId: String, messageId: String, userId: String, emoji: String) {
+        val cleanEmoji = emoji.trim().ifEmpty { return }
         _privateMessages.update { map ->
             val list = map[friendId] ?: return@update map
             val updated = list.map { m ->
-                if (m.id == messageId) m.copy(reactions = m.reactions + (userId to emoji)) else m
+                if (m.id == messageId) {
+                    val existing = m.reactions[userId]?.trim().orEmpty()
+                    val next = if (existing == cleanEmoji) m.reactions - userId else m.reactions + (userId to cleanEmoji)
+                    m.copy(reactions = next)
+                } else m
             }
             map + (friendId to updated)
         }
@@ -2619,15 +2976,22 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyGroupReaction(groupId: String?, messageId: String, userId: String, emoji: String) {
-        if (groupId.isNullOrEmpty() || groupId == PeerMessage.GLOBAL_GROUP_ID) {
+        val cleanEmoji = emoji.trim().ifEmpty { return }
+        fun toggled(current: Map<String, String>): Map<String, String> {
+            val existing = current[userId]?.trim().orEmpty()
+            return if (existing == cleanEmoji) current - userId else current + (userId to cleanEmoji)
+        }
+        if (PeerMessage.isGlobalGroupId(groupId)) {
             _groupMessages.update { list ->
-                list.map { m -> if (m.id == messageId) m.copy(reactions = m.reactions + (userId to emoji)) else m }
+                list.map { m -> if (m.id == messageId) m.copy(reactions = toggled(m.reactions)) else m }
             }
             saveChatHistory()
         } else {
+            val gid = groupId?.trim().orEmpty()
+            if (gid.isEmpty()) return
             _groupChatMessages.update { map ->
-                val list = map[groupId] ?: return@update map
-                map + (groupId to list.map { m -> if (m.id == messageId) m.copy(reactions = m.reactions + (userId to emoji)) else m })
+                val list = map[gid] ?: return@update map
+                map + (gid to list.map { m -> if (m.id == messageId) m.copy(reactions = toggled(m.reactions)) else m })
             }
             saveGroupChatHistory()
         }
@@ -2653,8 +3017,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         if (msgId.isEmpty() || cleanEmoji.isEmpty()) return
         val msg = PeerMessage(type = "reaction", groupId = cleanGroupId, senderId = user.id, senderName = user.fullName, content = cleanEmoji, replyToId = msgId)
         applyGroupReaction(cleanGroupId, msgId, user.id, cleanEmoji)
-        // Kirim via Nostr (relay pubsub)
-        publishViaNostr(msg)
+        // Fanout ke anggota grup agar delivery konsisten (sama seperti pesan grup).
+        group.memberIds.filter { it.isNotBlank() && it != user.id }.forEach { memberId ->
+            publishViaNostr(msg.copy(targetId = memberId))
+        }
     }
 
     fun sendPing(targetPeerId: String) {
@@ -2728,6 +3094,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { liveKitCallManager.disconnect() }
         runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
         val call = _activeCall.value
+        val callId = call?.callId.orEmpty()
+        if (callId.isNotBlank()) {
+            _groupCall.update { cur -> if (cur?.callId == callId) null else cur }
+        } else {
+            _groupCall.value = null
+        }
         if (error != null) {
             _activeCall.value = call?.copy(status = status, errorMessage = error) ?: CallUiState(status = status, errorMessage = error)
             viewModelScope.launch {
@@ -2877,11 +3249,25 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 runCatching { backend.callAction(callId, "ACCEPT") } // lazy join only after ACCEPTED
+                if (kind == "group") {
+                    val group = _chatGroups.value.firstOrNull { g -> g.memberIds.contains(callerPubkey.trim().lowercase()) }
+                    if (group != null) {
+                        _groupCall.value = GroupCallUiState(
+                            callId = callId,
+                            groupId = group.id,
+                            groupName = group.name,
+                            isVideo = mode == "video",
+                            status = "connecting",
+                            participants = mapOf(((_currentUser.value?.id).orEmpty()) to (_currentUser.value?.fullName ?: "Saya")),
+                            isSpeakerOn = mode == "video"
+                        )
+                    }
+                }
                 _activeCall.update { prev ->
                     (prev ?: com.sixcy.randooom.peer.CallUiState()).copy(
                         callId = callId,
                         peerId = callerPubkey,
-                        peerName = callerName.ifBlank { callerPubkey.take(10) },
+                        peerName = if (kind == "group") (callerName.ifBlank { "Panggilan grup" }) else callerName.ifBlank { callerPubkey.take(10) },
                         isVideo = mode == "video",
                         status = "connecting",
                         isSpeakerOn = mode == "video",
@@ -2896,10 +3282,15 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     onConnected = {
                         viewModelScope.launch(Dispatchers.IO) { runCatching { backend.callAction(callId, "ACTIVE") } }
                         _activeCall.update { it?.copy(status = "connected", connectedAt = System.currentTimeMillis()) ?: it }
+                        _groupCall.update { cur -> if (cur?.callId == callId) cur.copy(status = "connected") else cur }
                     },
-                    onError = { e -> finishCall("failed", friendlyCallError(e, "Gagal terhubung ke panggilan. Coba lagi.")) }
+                    onError = { e ->
+                        _groupCall.update { cur -> if (cur?.callId == callId) null else cur }
+                        finishCall("failed", friendlyCallError(e, "Gagal terhubung ke panggilan. Coba lagi."))
+                    }
                 )
             } catch (e: Exception) {
+                _groupCall.update { cur -> if (cur?.callId == callId) null else cur }
                 finishCall("failed", friendlyCallError(e, "Gagal menerima panggilan. Coba lagi."))
             }
         }
@@ -2982,22 +3373,73 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     fun startGroupCall(groupId: String, video: Boolean) {
         val group = _chatGroups.value.firstOrNull { it.id == groupId } ?: return
         val myId = _currentUser.value?.id ?: return
-        if (_groupCall.value != null) return
+        if (_groupCall.value != null || _activeCall.value != null) {
+            _onlineError.value = "Sudah ada panggilan aktif."
+            return
+        }
         val callId = java.util.UUID.randomUUID().toString()
         val members = group.memberIds.filter { it.isNotBlank() && !it.equals(myId, true) }
-        _groupCall.value = GroupCallUiState(groupId = groupId, groupName = group.name, isVideo = video, status = "ringing", participants = mapOf(myId to (_currentUser.value?.fullName ?: myId)))
+        if (members.isEmpty()) {
+            _onlineError.value = "Tidak ada anggota lain untuk dipanggil."
+            return
+        }
+        _groupCall.value = GroupCallUiState(
+            callId = callId,
+            groupId = groupId,
+            groupName = group.name,
+            isVideo = video,
+            status = "connecting",
+            participants = mapOf(myId to (_currentUser.value?.fullName ?: myId)),
+            isSpeakerOn = video
+        )
+        // Reuse activeCall overlay so mute/speaker/camera controls work.
+        _activeCall.value = CallUiState(
+            callId = callId,
+            peerId = groupId,
+            peerName = "Grup: ${group.name}",
+            isVideo = video,
+            status = "connecting",
+            isSpeakerOn = video,
+            isCameraOn = video,
+            startedAt = System.currentTimeMillis()
+        )
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 backend.initiateCall(callId = callId, calleePubkeys = members, mode = if (video) "video" else "voice", kind = "group")
+                // Host joins the room immediately so the group call is usable.
+                liveKitCallManager.connect(
+                    callId = callId,
+                    scopeType = "call",
+                    video = video,
+                    onConnected = {
+                        viewModelScope.launch(Dispatchers.IO) { runCatching { backend.callAction(callId, "ACTIVE") } }
+                        _groupCall.update { it?.copy(status = "connected") }
+                        _activeCall.update { it?.copy(status = "connected", connectedAt = System.currentTimeMillis()) ?: it }
+                    },
+                    onError = { e ->
+                        Log.w("CALL", "group connect failed: ${e.message}", e)
+                        viewModelScope.launch(Dispatchers.IO) { runCatching { backend.callAction(callId, "END") } }
+                        _groupCall.value = null
+                        finishCall("failed", friendlyCallError(e, "Gagal memulai panggilan grup."))
+                    }
+                )
             } catch (e: Exception) {
-                Log.w("CALL", "group initiate failed: ${e.message}")
+                Log.w("CALL", "group initiate failed: ${e.message}", e)
                 _groupCall.value = null
+                finishCall("failed", friendlyCallError(e, "Gagal memulai panggilan grup."))
             }
         }
     }
 
     fun leaveGroupCall() {
         val call = _groupCall.value ?: return
+        val action = when (call.status) {
+            "ringing", "connecting" -> "CANCEL"
+            else -> "END"
+        }
+        if (call.callId.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) { runCatching { backend.callAction(call.callId, action) } }
+        }
         runCatching { liveKitCallManager.disconnect() }
         stopCallUiEffects()
         _groupCall.value = null
@@ -3132,7 +3574,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 for (i in 0 until groupsArr.length()) {
                     ChatGroup.fromJson(groupsArr.getString(i))?.let { groups.add(it) }
                 }
-                _chatGroups.value = groups
+                _chatGroups.value = groups.filter { !deletedGroupIds.contains(it.id) }
                 saveChatGroups()
             }
 
@@ -3142,6 +3584,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 val groupKeys = groupChatObj.keys()
                 while (groupKeys.hasNext()) {
                     val groupId = groupKeys.next()
+                    // Grup yang sudah dihapus (tombstone) tidak boleh dihidupkan lagi.
+                    if (deletedGroupIds.contains(groupId)) continue
                     val arr = groupChatObj.getJSONArray(groupId)
                     val list = mutableListOf<PeerMessage>()
                     for (i in 0 until arr.length()) {
@@ -3511,7 +3955,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             msg.type == "ping" -> msg.content
             else -> if (isGroup) "${msg.senderName}: ${msg.content}" else msg.content
         }
-        val chatId = if (isGroup) (msg.groupId ?: PeerMessage.GLOBAL_GROUP_ID) else msg.senderId.trim().lowercase()
+        val chatId = if (isGroup) (msg.groupId?.takeIf { !PeerMessage.isGlobalGroupId(it) } ?: PeerMessage.GLOBAL_GROUP_ID) else msg.senderId.trim().lowercase()
         com.sixcy.randooom.notif.ChatNotifications.showMessageNotification(
             getApplication(),
             key = if (isGroup) "group_${msg.groupId ?: "global"}_${msg.id}" else "dm_${msg.senderId}_${msg.id}",
@@ -3690,9 +4134,45 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 _chatGroups.update { list -> list.map { if (it.id == gid) updated else it } }
                 saveChatGroups()
             }
+            "group_key" -> {
+                if (isFromSelf) return
+                val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                if (target.isNotEmpty() && target != myId) return
+                val p = runCatching { JSONObject(msg.content) }.getOrNull() ?: return
+                val gid = p.optString("groupId", msg.groupId.orEmpty()).trim()
+                val version = p.optInt("keyVersion", 1)
+                val keyB64 = p.optString("keyB64", "")
+                if (gid.isBlank() || keyB64.isBlank()) return
+                val group = _chatGroups.value.firstOrNull { it.id == gid }
+                if (group != null && (group.kickedMemberIds.contains(normalizePubkeyHex(senderId)) || !group.memberIds.map { normalizePubkeyHex(it) }.contains(normalizePubkeyHex(senderId))) && senderId != "system") {
+                    Log.w("GROUP_KEY", "ignore key from non-member group=$gid")
+                    return
+                }
+                val keyBytes = runCatching { android.util.Base64.decode(keyB64, android.util.Base64.NO_WRAP) }.getOrNull() ?: return
+                if (keyBytes.size != 32) return
+                val me = normalizePubkeyHex(myId)
+                runCatching { groupKeyManager.importKey(gid, me, keyBytes, version) }
+                keyBytes.fill(0)
+                Log.i("GROUP_KEY", "imported group key group=$gid version=$version from=${senderId.take(8)}")
+                redecryptGroupMessagesIfPossible(gid)
+            }
+            "group_key_request" -> {
+                if (isFromSelf) return
+                val target = msg.targetId?.trim()?.lowercase().orEmpty()
+                if (target.isNotEmpty() && target != myId) return
+                val p = runCatching { JSONObject(msg.content) }.getOrNull() ?: return
+                val gid = p.optString("groupId", msg.groupId.orEmpty()).trim()
+                if (gid.isBlank()) return
+                val group = _chatGroups.value.firstOrNull { it.id == gid } ?: return
+                if (!group.memberIds.map { normalizePubkeyHex(it) }.contains(normalizePubkeyHex(senderId))) return
+                if (group.kickedMemberIds.contains(normalizePubkeyHex(senderId))) return
+                // Any existing member with a key can answer (simple recovery).
+                publishGroupKeyToMember(gid, senderId)
+            }
             "group_delete" -> {
                 if (isFromSelf) return
                 val gid = msg.groupId ?: return
+                addDeletedGroupId(gid)
                 _chatGroups.update { list -> list.filterNot { it.id == gid } }
                 saveChatGroups()
                 _groupChatMessages.update { it - gid }
@@ -3720,37 +4200,68 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, msg.type, msg.content) }
                 }
                 val gid = msg.groupId
-                val isGlobalGroup = (gid.isNullOrEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID) && msg.targetId.isNullOrEmpty()
-                val isNamedGroup = !gid.isNullOrEmpty() && gid != PeerMessage.GLOBAL_GROUP_ID
+                val isGlobalGroup = PeerMessage.isGlobalGroupId(gid) && msg.targetId.isNullOrEmpty()
+                val isNamedGroup = !PeerMessage.isGlobalGroupId(gid)
                 val isGroupMsg = isGlobalGroup || isNamedGroup
                 if (isGroupMsg) {
-                    if (gid.isNullOrEmpty() || gid == PeerMessage.GLOBAL_GROUP_ID) {
+                    // Grup yang sudah dihapus (tombstone): abaikan semua pesan
+                    // dan metadata sisanya agar grup tidak dihidupkan lagi.
+                    if (!PeerMessage.isGlobalGroupId(gid) && deletedGroupIds.contains(gid.orEmpty())) {
+                        return
+                    }
+                    if (PeerMessage.isGlobalGroupId(gid)) {
                         val isNew = addGlobalGroupMessage(msg)
                         if (isNew) {
                             notifyIncoming(msg, isGroup = true, groupName = "Randooom", notifType = "global")
                             saveChatHistory()
                         }
+                        // Auto-receipt dibatasi: tidak untuk Randoom Chat Global
+                        // (hanya DM 1-on-1 dan grup privat/named group).
                     } else {
                         val target = msg.targetId?.trim()?.lowercase().orEmpty()
                         if (target.isNotEmpty() && target != myId) return
-                        val group = _chatGroups.value.firstOrNull { it.id == gid }
+                        var group = _chatGroups.value.firstOrNull { it.id == gid }
                         if (group == null) {
-                            Log.w("PeerViewModel", "Ignored group msg for unknown group=$gid from=${senderId.take(8)}")
-                            return
+                            Log.w("PeerViewModel", "Group msg for unknown group=$gid from=${senderId.take(8)}; creating placeholder")
+                            val placeholder = ChatGroup(
+                                id = gid.orEmpty(),
+                                name = "Grup",
+                                memberIds = listOfNotNull(myId.takeIf { it.isNotBlank() }, senderId.takeIf { it.isNotBlank() && it != "system" }).distinct(),
+                                createdBy = senderId
+                            )
+                            _chatGroups.update { list -> if (list.any { it.id == placeholder.id }) list else list + placeholder }
+                            saveChatGroups()
+                            group = placeholder
+                            runCatching { requestGroupKey(gid.orEmpty()) }
                         }
-                        if (!group.memberIds.contains(senderId) && senderId != "system") {
-                            Log.w("PeerViewModel", "Ignored group msg from non-member sender=${senderId.take(8)} group=$gid")
-                            return
+                        if (group != null && !group.memberIds.contains(senderId) && senderId != "system") {
+                            // Member list may be stale (missed group_sync). Accept targeted message and heal local membership.
+                            val healed = group.copy(memberIds = (group.memberIds + senderId).distinct())
+                            _chatGroups.update { list -> list.map { if (it.id == healed.id) healed else it } }
+                            saveChatGroups()
+                            group = healed
                         }
-                        if (group.kickedMemberIds.contains(senderId)) {
+                        if (group != null && group.kickedMemberIds.contains(senderId)) {
                             Log.w("PeerViewModel", "Ignored group msg from kicked sender=${senderId.take(8)} group=$gid")
                             return
                         }
-                        val isNew = addGroupChatMessage(gid, msg)
+                        if (msg.content == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && !msg.rawEncryptedContent.isNullOrBlank()) {
+                            val hasKey = groupKeyManager.load(gid.orEmpty(), normalizePubkeyHex(myId)) != null
+                            if (!hasKey) {
+                                Log.w("GROUP_KEY", "missing group key on receive group=$gid from=${senderId.take(8)}")
+                                requestGroupKey(gid.orEmpty())
+                            }
+                        }
+                        val isNew = addGroupChatMessage(gid.orEmpty(), msg)
                         if (isNew) {
-                            val gName = group.name.ifBlank { "Grup" }
+                            val gName = group?.name?.ifBlank { "Grup" } ?: "Grup"
                             notifyIncoming(msg, isGroup = true, groupName = gName)
                             saveGroupChatHistory()
+                        }
+                        if (isNew && msg.senderId.isNotEmpty() && msg.senderId != myId) {
+                            // ACK ke pengirim agar status checkmark tidak stuck.
+                            val receipt = PeerMessage(type = "receipt", senderId = myId, senderName = "", targetId = msg.senderId, content = msg.id, msgStatus = "delivered")
+                            publishViaNostr(receipt)
                         }
                     }
                 } else {
@@ -3837,6 +4348,21 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     map + (friendId to updated)
                 }
+                // Receipt juga bisa menargetkan pesan grup (msgStatus update untuk pesan grup).
+                // Hanya mutasi jika pesan target benar-benar ada di store pesan grup,
+                // supaya receipt global (legacy) tidak memanipulasi pesan global.
+                if (targetMsgId.isNotEmpty()) {
+                    val groupMessages = _groupMessages.value + _groupChatMessages.value.values.flatten()
+                    if (groupMessages.any { it.id == targetMsgId }) {
+                        updateMessageById(targetMsgId) { m ->
+                            when {
+                                newStatus == "read" -> m.copy(msgStatus = "read")
+                                m.msgStatus == "sent" -> m.copy(msgStatus = "delivered")
+                                else -> m
+                            }
+                        }
+                    }
+                }
                 saveChatHistory()
             }
         }
@@ -3861,6 +4387,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         stopDirectoryListeners()
     }
 }
+
+
+
 
 
 

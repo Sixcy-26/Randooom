@@ -118,6 +118,8 @@ data class PeerMessage(
             }
             json.put("replyToContent", replyOut)
         }
+        if (!rawEncryptedContent.isNullOrBlank()) json.put("rawEncryptedContent", rawEncryptedContent)
+        if (!rawEncryptedReplyContent.isNullOrBlank()) json.put("rawEncryptedReplyContent", rawEncryptedReplyContent)
         if (reactions.isNotEmpty()) {
             val r = JSONObject()
             reactions.forEach { (k, v) -> r.put(k, v) }
@@ -172,6 +174,8 @@ data class PeerMessage(
             }
             map["replyToContent"] = replyOut
         }
+        if (!rawEncryptedContent.isNullOrBlank()) map["rawEncryptedContent"] = rawEncryptedContent
+        if (!rawEncryptedReplyContent.isNullOrBlank()) map["rawEncryptedReplyContent"] = rawEncryptedReplyContent
         if (reactions.isNotEmpty()) map["reactions"] = reactions
         if (!nostrEventId.isNullOrBlank()) map["nostrEventId"] = nostrEventId
         if (!outgoingMediaState.isNullOrBlank()) map["outgoingMediaState"] = outgoingMediaState
@@ -183,7 +187,13 @@ data class PeerMessage(
     }
 
     companion object {
-        const val GLOBAL_GROUP_ID = "global"
+        const val GLOBAL_GROUP_ID = "r2:global"
+        private const val LEGACY_GLOBAL_GROUP_ID = "global"
+
+        fun isGlobalGroupId(id: String?): Boolean {
+            val v = id?.trim().orEmpty()
+            return v.isEmpty() || v == GLOBAL_GROUP_ID || v == LEGACY_GLOBAL_GROUP_ID
+        }
 
         fun chatIdFor(userA: String, userB: String): String {
             return listOf(userA.trim().lowercase(), userB.trim().lowercase())
@@ -212,7 +222,11 @@ data class PeerMessage(
                 is org.json.JSONArray -> { for (i in 0 until rawMentions.length()) { val v = rawMentions.optString(i,"").trim().lowercase(); if (v.matches(Regex("^[0-9a-f]{64}$"))) mentions.add(v) } }
             }
             val rawContent = data["content"] as? String ?: data["text"] as? String ?: ""
+            val persistedRawContent = (data["rawEncryptedContent"] as? String)?.takeIf { it.isNotBlank() }
+            val rawContentFinal = if (persistedRawContent != null && (rawContent.isNullOrBlank() || rawContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER)) persistedRawContent else rawContent
             val rawReplyContent = data["replyToContent"] as? String
+            val persistedRawReplyContent = (data["rawEncryptedReplyContent"] as? String)?.takeIf { it.isNotBlank() }
+            val rawReplyContentFinal = if (persistedRawReplyContent != null && (rawReplyContent.isNullOrBlank() || rawReplyContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER)) persistedRawReplyContent else rawReplyContent
 
             val target = data["targetId"] as? String
             val sender = data["senderId"] as? String ?: ""
@@ -244,8 +258,8 @@ data class PeerMessage(
                 return EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER
             }
 
-            val decryptedContent = decryptField(rawContent)
-            val decryptedReply = rawReplyContent?.let { decryptField(it) }
+            val decryptedContent = decryptField(rawContentFinal)
+            val decryptedReply = rawReplyContentFinal?.let { decryptField(it) }
             return PeerMessage(
                 id = idValue,
                 type = data["type"] as? String ?: "group",
@@ -274,8 +288,8 @@ data class PeerMessage(
                 localMediaPath = (data["localMediaPath"] as? String)?.takeIf { it.isNotBlank() },
                 mediaError = (data["mediaError"] as? String)?.takeIf { it.isNotBlank() },
                 mentions = mentions.distinct(),
-                rawEncryptedContent = if (decryptedContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && rawContent.isNotBlank()) rawContent else null,
-                rawEncryptedReplyContent = if (decryptedReply == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && !rawReplyContent.isNullOrBlank()) rawReplyContent else null
+                rawEncryptedContent = if (decryptedContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && rawContentFinal.isNotBlank()) rawContentFinal else null,
+                rawEncryptedReplyContent = if (decryptedReply == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && !rawReplyContentFinal.isNullOrBlank()) rawReplyContentFinal else null
             )
         }
 
@@ -301,7 +315,11 @@ data class PeerMessage(
                     }
                 }
                 val rawContent = json.optString("content", json.optString("text", ""))
+                val persistedRawContent = if (json.has("rawEncryptedContent") && !json.isNull("rawEncryptedContent")) json.getString("rawEncryptedContent") else null
+                val rawContentFinal = if (persistedRawContent != null && (rawContent.isNullOrBlank() || rawContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER)) persistedRawContent else rawContent
                 val rawReplyContent = if (json.has("replyToContent") && !json.isNull("replyToContent")) json.getString("replyToContent") else null
+                val persistedRawReplyContent = if (json.has("rawEncryptedReplyContent") && !json.isNull("rawEncryptedReplyContent")) json.getString("rawEncryptedReplyContent") else null
+                val rawReplyContentFinal = if (persistedRawReplyContent != null && (rawReplyContent.isNullOrBlank() || rawReplyContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER)) persistedRawReplyContent else rawReplyContent
 
                 val target = if (json.has("targetId") && !json.isNull("targetId")) json.getString("targetId") else null
                 val sender = json.optString("senderId", "")
@@ -329,8 +347,8 @@ data class PeerMessage(
                     return EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER
                 }
 
-                val decryptedContent = decryptField(rawContent)
-                val decryptedReply = rawReplyContent?.let { decryptField(it) }
+                val decryptedContent = decryptField(rawContentFinal)
+                val decryptedReply = rawReplyContentFinal?.let { decryptField(it) }
                 PeerMessage(
                     id = json.optString("id", UUID.randomUUID().toString()),
                     type = json.optString("type", "group"),
@@ -353,8 +371,8 @@ data class PeerMessage(
                     localMediaPath = json.optString("localMediaPath", "").takeIf { it.isNotBlank() },
                     mediaError = json.optString("mediaError", "").takeIf { it.isNotBlank() },
                     mentions = mentions.distinct(),
-                    rawEncryptedContent = if (decryptedContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && rawContent.isNotBlank()) rawContent else null,
-                    rawEncryptedReplyContent = if (decryptedReply == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && !rawReplyContent.isNullOrBlank()) rawReplyContent else null
+                    rawEncryptedContent = if (decryptedContent == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && rawContentFinal.isNotBlank()) rawContentFinal else null,
+                    rawEncryptedReplyContent = if (decryptedReply == EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER && !rawReplyContentFinal.isNullOrBlank()) rawReplyContentFinal else null
                 )
             } catch (_: Exception) {
                 null

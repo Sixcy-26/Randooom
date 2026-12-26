@@ -90,6 +90,14 @@ import com.sixcy.randooom.ui.AppThemeMode
 import com.sixcy.randooom.ui.AuroraBackground
 import com.sixcy.randooom.ui.AuroraColors
 import com.sixcy.randooom.ui.AuthScreen
+import com.sixcy.randooom.ui.RegisterScreen
+import com.sixcy.randooom.auth.FirebaseAuthManager
+import com.sixcy.randooom.nostr.RandooomProtocol
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.sixcy.randooom.ui.GroupChatScreen
 import com.sixcy.randooom.ui.LegacyResetScreen
 import com.sixcy.randooom.ui.MainScreen
@@ -220,6 +228,7 @@ class MainActivity : AppCompatActivity() {
         ensureNotificationPermissionAndStartService()
         ensureAppPermissions()
         handleBackupIntent(intent)
+        runCatching { com.sixcy.randooom.backup.DriveBackupWorker.cancelLegacyWorkOnce(this) }
         com.sixcy.randooom.telecom.TelecomHelper.registerPhoneAccount(this)
         com.sixcy.randooom.telecom.CallActionReceiver.onAnswer = { viewModel.acceptIncomingCall() }
         com.sixcy.randooom.telecom.CallActionReceiver.onReject = { viewModel.rejectIncomingCall() }
@@ -348,60 +357,150 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
 
-                        val isLegacyFirebaseAccount by viewModel.isLegacyFirebaseAccount.collectAsState()
+                        val firebaseAuthManager = remember { FirebaseAuthManager(applicationContext) }
+                        val firebaseUser = remember { mutableStateOf(firebaseAuthManager.currentUser()) }
+                        var authLoading by remember { mutableStateOf(false) }
+                        var authError by remember { mutableStateOf("") }
+                        var authInfo by remember { mutableStateOf("") }
+                        val authScope = androidx.compose.runtime.rememberCoroutineScope()
 
-                        NavHost(
-                            navController = navController,
-                            startDestination = if (isLegacyFirebaseAccount) "legacy_reset" else if (currentUser == null) "auth" else "main"
-                        ) {
-                            composable("legacy_reset") {
-                                LegacyResetScreen(
-                                    onClearDataAndReset = { onDone ->
-                                        viewModel.clearAllApplicationDataAndReset {
-                                            onDone()
-                                            navController.navigate("auth") {
-                                                popUpTo(0) { inclusive = true }
-                                            }
-                                        }
+                        val identityGate = remember {
+                            com.sixcy.randooom.auth.IdentityGateCoordinator(
+                                backupRepo = com.sixcy.randooom.backup.FirestoreKeyBackupRepository(),
+                                hasLocalKey = { uid -> viewModel.hasLocalNostrKeyForUid(uid) },
+                                loadLocalKey = { uid ->
+                                    runCatching { viewModel.nostrSignerSwitchAccount(uid) }.isSuccess && viewModel.hasLocalNostrKeyForUid(uid)
+                                },
+                                generateKeyMaterial = { viewModel.generateNostrKeyMaterial() },
+                                storeNsecForUid = { uid, nsec -> viewModel.importNsecOrHexForUid(uid, nsec) },
+                                bindAfterReady = { uid, _ -> viewModel.bindFirebaseSessionAwait(uid, firebaseUser.value?.displayName.orEmpty(), firebaseUser.value?.email.orEmpty()) }
+                            )
+                        }
+                        val gateState by identityGate.state.collectAsState()
+                        var gateActionError by remember { mutableStateOf("") }
+
+                        // Pastikan identitas chat lokal terikat ke akun Firebase yang aktif.
+                        LaunchedEffect(firebaseUser.value?.uid) {
+                            val fu = firebaseUser.value
+                            if (fu == null) {
+                                identityGate.reset()
+                                return@LaunchedEffect
+                            }
+                            runCatching { com.sixcy.randooom.backup.DriveBackupWorker.cancelLegacyWorkForUid(this@MainActivity, fu.uid) }
+                            identityGate.onFirebaseSignedIn(fu.uid)
+                        }
+
+                        if (firebaseUser.value != null && gateState !is com.sixcy.randooom.auth.IdentityGateState.Ready) {
+                            val effectiveState = if (gateActionError.isNotBlank() && gateState is com.sixcy.randooom.auth.IdentityGateState.NeedsNewPin) {
+                                // tampilkan error lewat snackbar-like text di card? handled by local UI; keep simple
+                                gateState
+                            } else gateState
+                            com.sixcy.randooom.ui.IdentityGateHost(
+                                state = effectiveState,
+                                onSubmitNewPin = { pin, confirm ->
+                                    gateActionError = ""
+                                    authScope.launch {
+                                        runCatching { identityGate.submitNewPin(firebaseUser.value?.uid.orEmpty(), pin, confirm) }
+                                            .onFailure { e -> gateActionError = e.message ?: "PIN tidak valid." }
                                     }
+                                },
+                                onSubmitUnlockPin = { pin ->
+                                    gateActionError = ""
+                                    authScope.launch {
+                                        runCatching { identityGate.submitUnlockPin(firebaseUser.value?.uid.orEmpty(), pin) }
+                                            .onFailure { e -> gateActionError = e.message ?: "Gagal membuka cadangan akun." }
+                                    }
+                                },
+                                onRetry = { authScope.launch { firebaseUser.value?.let { identityGate.onFirebaseSignedIn(it.uid) } } },
+                                onLogout = {
+                                    authScope.launch {
+                                        runCatching { viewModel.logoutUser() }
+                                        runCatching { firebaseAuthManager.signOut() }
+                                        identityGate.reset()
+                                        firebaseUser.value = null
+                                        navController.navigate("auth") { popUpTo("main") { inclusive = true } }
+                                    }
+                                }
+                            )
+                        }
+
+                        val canShowApp = firebaseUser.value == null || gateState is com.sixcy.randooom.auth.IdentityGateState.Ready
+                        if (canShowApp) NavHost(
+                            navController = navController,
+                            startDestination = if (firebaseUser.value == null) "auth" else "main"
+                        ) {
+                            composable("auth") {
+                                AuthScreen(
+                                    isLoading = authLoading,
+                                    errorMessage = authError,
+                                    infoMessage = authInfo,
+                                    onClearError = { authError = ""; authInfo = "" },
+                                    onLoginEmail = { email, password ->
+                                        authLoading = true; authError = ""; authInfo = ""
+                                        authScope.launch {
+                                            val res = firebaseAuthManager.signInWithEmail(email, password)
+                                            authLoading = false
+                                            res.onSuccess { user ->
+                                                firebaseUser.value = user
+                                                navController.navigate("main") { popUpTo("auth") { inclusive = true } }
+                                            }.onFailure { e -> authError = FirebaseAuthManager.friendlyError(e) }
+                                        }
+                                    },
+                                    onGoogleSignIn = {
+                                        authLoading = true; authError = ""; authInfo = ""
+                                        authScope.launch {
+                                            val webClientId = com.sixcy.randooom.auth.FirebaseAuthManager.DEFAULT_WEB_CLIENT_ID
+                                            val res = firebaseAuthManager.signInWithGoogle(this@MainActivity, webClientId)
+                                            authLoading = false
+                                            res.onSuccess { user ->
+                                                firebaseUser.value = user
+                                                navController.navigate("main") { popUpTo("auth") { inclusive = true } }
+                                            }.onFailure { e -> authError = FirebaseAuthManager.friendlyError(e) }
+                                        }
+                                    },
+                                    onForgotPassword = { email ->
+                                        authLoading = true; authError = ""; authInfo = ""
+                                        authScope.launch {
+                                            val res = firebaseAuthManager.sendPasswordReset(email)
+                                            authLoading = false
+                                            res.onSuccess { authInfo = "Link reset kata sandi sudah dikirim ke email kamu." }
+                                                .onFailure { e -> authError = FirebaseAuthManager.friendlyError(e) }
+                                        }
+                                    },
+                                    onOpenRegister = { authError = ""; authInfo = ""; navController.navigate("register") }
                                 )
                             }
-                            composable("auth") {
-                                val isCreatingBackup by viewModel.isCreatingBackup.collectAsState()
-                                val isRestoringBackup by viewModel.isRestoringBackup.collectAsState()
-                                AuthScreen(
-                                    onValidateUsername = { username ->
-                                        viewModel.isUsernameAvailable(username)
-                                    },
-                                    onGetNostrKeys = {
-                                        viewModel.getNostrPublicKey() to viewModel.getNostrSecretKey()
-                                    },
-                                    onCreateEncryptedBackup = { password ->
-                                        viewModel.createEncryptedNsecBackup(password)
-                                    },
-                                    onGetBackupFileName = { viewModel.getBackupFileName() },
-                                    onParseBackupPreview = { viewModel.parseBackupPreview(it) },
-                                    onRestoreFromBackup = { payload, password, fullName, username, onResult ->
-                                        viewModel.restoreFromEncryptedNsec(payload, password, fullName, username, onResult)
-                                    },
-                                    onRestoreFromPasswordManager = { onResult ->
-                                        restoreNostrKeysFromPasswordManager(onResult)
-                                    },
-                                    onSaveToPasswordManager = { npub, encrypted, onResult ->
-                                        saveNostrKeysToPasswordManager(npub, encrypted, onResult)
-                                    },
-                                    onContinue = { fullName, username, onResult ->
-                                        viewModel.createOrLoginProfile(fullName, username) { success, error ->
-                                            onResult(success, error)
+                            composable("register") {
+                                RegisterScreen(
+                                    isLoading = authLoading,
+                                    errorMessage = authError,
+                                    onClearError = { authError = "" },
+                                    onRegisterEmail = { name, email, password ->
+                                        authLoading = true; authError = ""
+                                        authScope.launch {
+                                            val res = firebaseAuthManager.registerWithEmail(name, email, password)
+                                            authLoading = false
+                                            res.onSuccess { user ->
+                                                firebaseUser.value = user
+                                                viewModel.bindFirebaseSession(user.uid, name, email)
+                                                navController.navigate("main") { popUpTo("auth") { inclusive = true } }
+                                            }.onFailure { e -> authError = FirebaseAuthManager.friendlyError(e) }
                                         }
                                     },
-                                    isCreatingBackup = isCreatingBackup,
-                                    isRestoringBackup = isRestoringBackup,
-                                    onDone = {
-                                        navController.navigate("main") {
-                                            popUpTo("auth") { inclusive = true }
+                                    onGoogleSignIn = {
+                                        authLoading = true; authError = ""
+                                        authScope.launch {
+                                            val webClientId = com.sixcy.randooom.auth.FirebaseAuthManager.DEFAULT_WEB_CLIENT_ID
+                                            val res = firebaseAuthManager.signInWithGoogle(this@MainActivity, webClientId)
+                                            authLoading = false
+                                            res.onSuccess { user ->
+                                                firebaseUser.value = user
+                                                viewModel.bindFirebaseSession(user.uid, user.displayName.orEmpty(), user.email.orEmpty())
+                                                navController.navigate("main") { popUpTo("auth") { inclusive = true } }
+                                            }.onFailure { e -> authError = FirebaseAuthManager.friendlyError(e) }
                                         }
-                                    }
+                                    },
+                                    onBackToLogin = { authError = ""; navController.popBackStack() }
                                 )
                             }
 
@@ -466,9 +565,13 @@ class MainActivity : AppCompatActivity() {
                                         viewModel.updateStatusMessage(status)
                                     },
                                     onLogout = {
-                                        viewModel.logoutUser()
-                                        navController.navigate("auth") {
-                                            popUpTo("main") { inclusive = true }
+                                        authScope.launch {
+                                            runCatching { firebaseAuthManager.signOut(this@MainActivity) }
+                                            viewModel.logoutUser()
+                                            firebaseUser.value = null
+                                            navController.navigate("auth") {
+                                                popUpTo("main") { inclusive = true }
+                                            }
                                         }
                                     },
                                     archivedPrivateChatIds = archivedPrivateChatIds,
@@ -508,6 +611,13 @@ class MainActivity : AppCompatActivity() {
                             ) { backStackEntry ->
                                 val groupId = backStackEntry.arguments?.getString("groupId") ?: ""
                                 val group = chatGroups.find { it.id == groupId }
+                                // Captured once so the header does not flash the "Grup" fallback
+                                // when the group is removed (e.g. after delete) before popBackStack.
+                                // Only cache a valid (non-blank, non-"Grup") name.
+                                val groupName = remember(groupId) {
+                                    val n = chatGroups.firstOrNull { it.id == groupId }?.name
+                                    if (!n.isNullOrBlank() && n != "Grup") n else null
+                                }
                                 val connectedCount = group?.memberIds?.count { connectedPeerIds.contains(it) } ?: 0
 
                                 LaunchedEffect(groupId) {
@@ -527,7 +637,7 @@ class MainActivity : AppCompatActivity() {
                                 val friendIds = peers.filter { it.isFriend }.map { it.id }.toSet()
                                 val memberUsers = (group?.memberIds ?: emptyList()).map { id ->
                                     peers.firstOrNull { it.id == id } ?: com.sixcy.randooom.peer.PeerUser(
-                                        id = id, username = "", fullName = id.take(8), statusMessage = "", isOnline = false,
+                                        id = id, username = "", fullName = viewModel.resolveProfileName(id), statusMessage = "", isOnline = false,
                                         isFriend = friendIds.contains(id)
                                     )
                                 }
@@ -540,7 +650,7 @@ class MainActivity : AppCompatActivity() {
                                     isP2pReady = isP2pReady,
                                     connectedPeerCount = connectedCount,
                                     onlineUserCount = group?.memberIds?.count { memberId -> peers.any { it.id == memberId && it.isOnline } } ?: 0,
-                                    groupName = group?.name ?: "Grup",
+                                    groupName = groupName ?: (group?.name ?: "Grup"),
                                     senderPhotos = peers.associateBy({ it.id }, { it.photoBase64 }),
                                     resolveName = { pk -> viewModel.resolveProfileName(pk) },
                                     resolveUsername = { pk -> viewModel.resolveProfileUsername(pk) },
@@ -558,7 +668,16 @@ class MainActivity : AppCompatActivity() {
                                     onStartGroupVideoCall = { ensureCallPermissions(true) { viewModel.startGroupCall(groupId, true) } },
                                     onLeaveGroupCall = { viewModel.leaveGroupCall() },
                                     onLeaveGroup = { viewModel.leaveGroup(groupId) { _, _ -> navController.popBackStack() } },
-                                    onDeleteGroup = { viewModel.deleteGroup(groupId) { _, _ -> navController.popBackStack() } },
+                                    onDeleteGroup = {
+                                    viewModel.deleteGroup(groupId) { ok, msg ->
+                                        if (ok) {
+                                            android.widget.Toast.makeText(this@MainActivity, "Grup dihapus", android.widget.Toast.LENGTH_SHORT).show()
+                                            navController.popBackStack()
+                                        } else {
+                                            android.widget.Toast.makeText(this@MainActivity, msg ?: "Gagal menghapus grup", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
                                     onAddMember = { memberId -> viewModel.inviteToGroup(groupId, listOf(memberId)) { _, _ -> } },
                                     onKickMember = { memberId -> viewModel.kickMemberFromGroup(groupId, memberId) { _, msg -> if (msg != null) android.widget.Toast.makeText(this@MainActivity, msg, android.widget.Toast.LENGTH_SHORT).show() } },
                                     onAddFriend = { memberId -> viewModel.addFriend(memberId) { ok, msg -> android.widget.Toast.makeText(this@MainActivity, msg ?: if (ok) "Permintaan pertemanan dikirim" else "Gagal", android.widget.Toast.LENGTH_SHORT).show() } },
@@ -583,9 +702,11 @@ class MainActivity : AppCompatActivity() {
                             composable("settings") {
                                 val blockedUsers = peers.filter { blockedUserIds.contains(it.id) } +
                                     blockedUserIds.filter { id -> peers.none { it.id == id } }.map { id -> com.sixcy.randooom.peer.PeerUser(id = id, username = id, fullName = id) }
-                                val isCreatingBackup by viewModel.isCreatingBackup.collectAsState()
                                 val isDeletingEvents by viewModel.isDeletingEvents.collectAsState()
                                 val settingsScope = androidx.compose.runtime.rememberCoroutineScope()
+                                val fbUser = firebaseUser.value
+                                val fbProvider = fbUser?.providerData?.mapNotNull { it.providerId }?.firstOrNull { it == "google.com" || it == "password" } ?: (if (fbUser?.email.isNullOrBlank()) "" else "password")
+                                val fbProviderLabel = when (fbProvider) { "google.com" -> "Google"; "password" -> "Email"; else -> fbProvider.ifBlank { "Email" } }
                                 SettingsScreen(
                                     currentUser = currentUser,
                                     currentThemeMode = currentThemeMode,
@@ -622,24 +743,59 @@ class MainActivity : AppCompatActivity() {
                                             onMessage(result.message)
                                         }
                                     },
-                                    onCreateEncryptedBackup = { password ->
-                                        viewModel.createEncryptedNsecBackup(password)
+                                    firebaseName = fbUser?.displayName.orEmpty(),
+                                    firebaseEmail = fbUser?.email.orEmpty(),
+                                    firebaseProvider = fbProviderLabel,
+                                    firebaseUid = fbUser?.uid.orEmpty(),
+                                    onResetPassword = {
+                                        val email = fbUser?.email.orEmpty()
+                                        if (email.isBlank()) {
+                                            Toast.makeText(this@MainActivity, "Email akun tidak ditemukan.", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            settingsScope.launch {
+                                                val res = firebaseAuthManager.sendPasswordReset(email)
+                                                Toast.makeText(this@MainActivity, res.fold({ "Link reset kata sandi sudah dikirim ke email kamu." }, { FirebaseAuthManager.friendlyError(it) }), Toast.LENGTH_LONG).show()
+                                            }
+                                        }
                                     },
-                                    onGetBackupFileName = { viewModel.getBackupFileName() },
-                                    isCreatingBackup = isCreatingBackup,
+                                    onChangeBackupPin = { currentPin, newPin, confirmNewPin ->
+                                        val uid = firebaseUser.value?.uid.orEmpty()
+                                        val newPinCopy = newPin.copyOf()
+                                        val confirmCopy = confirmNewPin.copyOf()
+                                        try {
+                                            identityGate.changePin(uid, currentPin, newPin, confirmNewPin)
+                                        } catch (e: Exception) {
+                                            if (e.message?.contains("Cadangan akun belum ditemukan") == true) {
+                                                val npub = viewModel.getLocalNpubOrEmpty()
+                                                val nsec = viewModel.getLocalNsecOrNull().orEmpty()
+                                                if (npub.isBlank() || nsec.isBlank()) {
+                                                    newPinCopy.fill(' '); confirmCopy.fill(' '); throw e
+                                                }
+                                                identityGate.createBackupForLoadedKey(uid, npub, nsec, newPinCopy, confirmCopy)
+                                            } else {
+                                                newPinCopy.fill(' '); confirmCopy.fill(' '); throw e
+                                            }
+                                        } finally {
+                                            // originals already cleared by coordinator methods
+                                            if (newPinCopy.any { it != ' ' }) newPinCopy.fill(' ')
+                                            if (confirmCopy.any { it != ' ' }) confirmCopy.fill(' ')
+                                        }
+                                    },
+                                    onLogout = {
+                                        authScope.launch {
+                                            runCatching { firebaseAuthManager.signOut(this@MainActivity) }
+                                            viewModel.logoutUser()
+                                            identityGate.reset()
+                                            firebaseUser.value = null
+                                            navController.navigate("auth") { popUpTo(0) { inclusive = true } }
+                                        }
+                                    },
                                     onRequestAppPermissions = {
                                         requestAppPermissions()
                                     },
                                     onUnblockUser = { userId -> viewModel.unblockUser(userId) },
                                     onCheckUpdate = { callback ->
                                         viewModel.checkGitHubUpdate(callback)
-                                    },
-                                    onClearAllDataAndReset = {
-                                        viewModel.clearAllApplicationDataAndReset {
-                                            navController.navigate("auth") {
-                                                popUpTo(0) { inclusive = true }
-                                            }
-                                        }
                                     }
                                 )
                             }
@@ -808,46 +964,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun saveNostrKeysToPasswordManager(npub: String, nsec: String, onResult: (Boolean, String?) -> Unit) {
-        val credentialManager = androidx.credentials.CredentialManager.create(this)
-        val request = androidx.credentials.CreatePasswordRequest(id = npub, password = nsec)
-        lifecycleScope.launch {
-            try {
-                credentialManager.createCredential(this@MainActivity, request)
-                onResult(true, null)
-            } catch (_: androidx.credentials.exceptions.CreateCredentialCancellationException) {
-                onResult(false, "Penyimpanan dibatalkan.")
-            } catch (e: Exception) {
-                Log.w("CredMan", "Save nostr keys failed: ${e.message}", e)
-                onResult(false, e.message ?: "Gagal menyimpan ke Google Password Manager.")
-            }
-        }
-    }
-
-    private fun restoreNostrKeysFromPasswordManager(onResult: (String?, String?, String?) -> Unit) {
-        val credentialManager = androidx.credentials.CredentialManager.create(this)
-        val request = androidx.credentials.GetCredentialRequest(
-            listOf(androidx.credentials.GetPasswordOption())
-        )
-        lifecycleScope.launch {
-            try {
-                val result = credentialManager.getCredential(this@MainActivity, request)
-                val cred = result.credential
-                if (cred is androidx.credentials.PasswordCredential) {
-                    onResult(cred.id, cred.password, null)
-                } else {
-                    onResult(null, null, "Kredensial tidak dikenali.")
-                }
-            } catch (_: androidx.credentials.exceptions.GetCredentialCancellationException) {
-                onResult(null, null, "Dibatalkan.")
-            } catch (e: androidx.credentials.exceptions.NoCredentialException) {
-                onResult(null, null, "Tidak ada kode cadangan tersimpan di Google Password Manager.")
-            } catch (e: Exception) {
-                Log.w("CredMan", "Restore nostr keys failed: ${e.message}", e)
-                onResult(null, null, e.message ?: "Gagal mengambil dari Google Password Manager.")
-            }
-        }
-    }
     private fun isBiometricLockEnabled(): Boolean {
         val prefs = getSharedPreferences("randooom_prefs", MODE_PRIVATE)
         return prefs.getBoolean("biometric_lock_enabled", false)
@@ -892,7 +1008,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         val promptInfo = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Autentikasi Biometrik Randooom")
+            .setTitle("Autentikasi Biometrik Randooom 2.0")
             .setSubtitle("Gunakan sidik jari atau wajah untuk membuka aplikasi")
             .setNegativeButtonText("Batal")
             .build()
@@ -939,7 +1055,7 @@ private fun BiometricLockScreen(onUnlock: () -> Unit) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Image(
                 painter = painterResource(id = R.drawable.app_logo),
-                contentDescription = "Randooom",
+                contentDescription = "Randooom 2.0",
                 modifier = Modifier.size(140.dp)
             )
             Spacer(modifier = Modifier.height(24.dp))
@@ -1193,4 +1309,10 @@ private fun LiveKitVideoRenderer(
         }
     )
 }
+
+
+
+
+
+
 

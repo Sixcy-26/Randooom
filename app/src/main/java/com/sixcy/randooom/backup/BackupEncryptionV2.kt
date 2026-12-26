@@ -1,4 +1,4 @@
-package com.sixcy.randooom.backup
+﻿package com.sixcy.randooom.backup
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
@@ -16,6 +16,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+@Deprecated("Backup Drive lama dinonaktifkan.")
 object BackupEncryptionV2 {
     const val FORMAT_V2 = "randooom-backup-v2"
     private const val PBKDF2_ITERATIONS = 100_000
@@ -40,7 +41,7 @@ object BackupEncryptionV2 {
         chatsJson: String
     ): String {
         require(passphrase.size >= 8) {
-            "Password minimal  karakter."
+            "Kata sandi minimal 8 karakter."
         }
         val salt = ByteArray(SALT_LEN).apply { SecureRandom().nextBytes(this) }
         val iv = ByteArray(IV_LEN).apply { SecureRandom().nextBytes(this) }
@@ -161,7 +162,7 @@ object BackupEncryptionV2 {
     }
 
     private fun aliasFor(pubkeyHex: String, keyName: String): String =
-        "__"
+        KEYSTORE_ALIAS_PREFIX + pubkeyHex.trim().lowercase().take(16) + "_" + keyName.trim().lowercase()
 
     private fun getOrCreateKey(alias: String): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -195,3 +196,5 @@ object BackupEncryptionV2 {
         }
     }
 }
+
+

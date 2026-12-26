@@ -85,7 +85,7 @@
             android:enabled="true"
             android:exported="false">
             <intent-filter>
-                <action android:name="com.sixcy.randooom.action.DISMISS_UNREAD" />
+                <action android:name="com.sixcy.randooom2.action.DISMISS_UNREAD" />
             </intent-filter>
         </receiver>
 
@@ -94,8 +94,8 @@
             android:enabled="true"
             android:exported="false">
             <intent-filter>
-                <action android:name="com.sixcy.randooom.action.ACCEPT_CALL" />
-                <action android:name="com.sixcy.randooom.action.DECLINE_CALL" />
+                <action android:name="com.sixcy.randooom2.action.ACCEPT_CALL" />
+                <action android:name="com.sixcy.randooom2.action.DECLINE_CALL" />
             </intent-filter>
         </receiver>
 
@@ -121,3 +121,4 @@
     </application>
 
 </manifest>
+

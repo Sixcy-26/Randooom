@@ -6,6 +6,7 @@ compatibility_flags = ["nodejs_compat"]
 [vars]
 # Non-secret defaults. Override in wrangler.toml environment or dashboard as needed.
 ALLOWED_ORIGIN = "*"
+FIREBASE_PROJECT_ID = "randooom-41660"
 
 [[durable_objects.bindings]]
 name = "USER_PRESENCE_DO"

@@ -23,108 +23,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
+@Deprecated("Google Drive backup dinonaktifkan. Gunakan cadangan PIN Firestore.")
 class DriveBackupWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val context = applicationContext
-        val prefs = context.getSharedPreferences(BackupSnapshotBuilder.PREFS_BACKUP, Context.MODE_PRIVATE)
-        val autoBackupEnabled = prefs.getBoolean(BackupSnapshotBuilder.KEY_AUTO_ENABLED, false)
-        val manual = inputData.getBoolean(KEY_MANUAL, false)
-        if (!autoBackupEnabled && !manual) return@withContext Result.success()
-
-        val pubkeyHex = inputData.getString(KEY_PUBKEY)?.trim()?.lowercase()
-            ?.takeIf { it.isNotBlank() }
-            ?: BackupSnapshotBuilder.activePubkey(context)
-        if (pubkeyHex.isBlank()) {
-            BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.FAILED, "Akun aktif tidak ditemukan.")
-            return@withContext Result.failure()
-        }
-
-        BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.RUNNING)
-
-        val passphrase = BackupEncryptionV2.loadSecureLocal(context, pubkeyHex, "autobackup_pass")
-        if (passphrase.isNullOrBlank()) {
-            BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.NEEDS_PASSWORD, "Password auto-backup belum diatur.")
-            showSubtleNotification(
-                "Randooom Backup",
-                "Password auto-backup belum diatur. Buka Pengaturan untuk mengaktifkan.",
-                openBackupSettings = true,
-                throttleKey = "needs_password",
-                manual = manual
-            )
-            return@withContext Result.success()
-        }
-
-        val auth = authorizeWithOneRetry(context)
-        if (auth.status != GoogleDriveClient.AuthStatus.AUTHORIZED || auth.accessToken.isNullOrBlank()) {
-            BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.NEEDS_REAUTH, "Otentikasi Google Drive diperlukan.")
-            showSubtleNotification(
-                "Randooom Backup",
-                "Sambungkan ulang Google Drive untuk melanjutkan backup.",
-                openBackupSettings = true,
-                throttleKey = "needs_reauth",
-                manual = manual
-            )
-            return@withContext Result.success()
-        }
-        auth.email?.let { prefs.edit().putString(BackupSnapshotBuilder.KEY_ACCOUNT_EMAIL, it).apply() }
-
-        val includeMedia = prefs.getBoolean(BackupSnapshotBuilder.KEY_INCLUDE_MEDIA, false)
-        val built = runCatching {
-            BackupSnapshotBuilder.buildEncryptedPayload(
-                context = context,
-                pubkeyHex = pubkeyHex,
-                passphrase = passphrase.toCharArray(),
-                includeMedia = includeMedia
-            )
-        }.getOrElse { e ->
-            val msg = when {
-                e.message?.contains("Kunci akun belum tersedia", true) == true -> "Kunci akun belum tersedia."
-                e.message?.contains("Password", true) == true -> "Password backup tidak valid."
-                else -> "Gagal menyiapkan data backup."
-            }
-            val status = if (msg.contains("Kunci akun")) DriveBackupStatus.FAILED else DriveBackupStatus.FAILED
-            BackupSnapshotBuilder.markStatus(context, status, msg)
-            return@withContext Result.failure()
-        }
-
-        val (encryptedPayload, sizeBytes) = built
-        val fileName = BackupSnapshotBuilder.accountFileName(pubkeyHex)
-        val pubkeyHash = BackupSnapshotBuilder.shortPubkeyHash(pubkeyHex)
-        val upload = runCatching {
-            GoogleDriveClient.uploadBackupAtomic(auth.accessToken, fileName, encryptedPayload, pubkeyHash)
-        }.getOrElse { e ->
-            Log.w(TAG, "backup upload error: ")
-            BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.FAILED, "Gagal mengunggah backup.")
-            return@withContext Result.retry()
-        }
-
-        return@withContext when {
-            upload.success -> {
-                BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.SUCCESS, sizeBytes = sizeBytes, successTime = System.currentTimeMillis())
-                if (manual) showSubtleNotification("Randooom Backup", "Backup terenkripsi berhasil disimpan ke Google Drive.", openBackupSettings = false, manual = true)
-                Result.success()
-            }
-            upload.needsReauth -> {
-                // one retry already attempted at auth stage; mark needs reauth
-                BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.NEEDS_REAUTH, "Sesi Google Drive berakhir.")
-                showSubtleNotification(
-                    "Randooom Backup",
-                    "Sambungkan ulang Google Drive untuk melanjutkan backup.",
-                    openBackupSettings = true,
-                    throttleKey = "needs_reauth",
-                    manual = manual
-                )
-                Result.success()
-            }
-            else -> {
-                BackupSnapshotBuilder.markStatus(context, DriveBackupStatus.FAILED, "Gagal mengunggah backup.")
-                Result.retry()
-            }
-        }
+    override suspend fun doWork(): Result {
+        // No-op: backup Google Drive dinonaktifkan. Worker lama bisa masih terjadwal di perangkat yang update.
+        runCatching { cancelLegacyWorkOnce(applicationContext) }
+        return Result.success()
     }
 
     private suspend fun authorizeWithOneRetry(context: Context): GoogleDriveClient.AuthResult {
@@ -188,47 +96,55 @@ class DriveBackupWorker(
         private const val TAG = "DriveBackupWorker"
         private const val KEY_MANUAL = "manual"
         private const val KEY_PUBKEY = "pubkey_hex"
+        private const val KEY_FIREBASE_UID = "firebase_uid"
+        private const val PREFS_LEGACY_CLEANUP = "randooom_prefs"
+        private const val KEY_LEGACY_DRIVE_WORK_CANCELLED = "legacy_drive_backup_work_cancelled_v232"
 
+        @Deprecated("Google Drive backup dinonaktifkan.")
         fun schedule(context: Context, pubkeyHex: String, frequencyHours: Long = BackupSnapshotBuilder.DEFAULT_FREQ_HOURS, wifiOnly: Boolean = true) {
-            val cleanPub = pubkeyHex.trim().lowercase()
-            if (cleanPub.isBlank()) return
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
-                .setRequiresBatteryNotLow(true)
-                .build()
-            val request = PeriodicWorkRequestBuilder<DriveBackupWorker>(frequencyHours.coerceAtLeast(12), TimeUnit.HOURS)
-                .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES)
-                .setInputData(androidx.work.workDataOf(KEY_PUBKEY to cleanPub))
-                .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                BackupSnapshotBuilder.workName(cleanPub),
-                ExistingPeriodicWorkPolicy.UPDATE,
-                request
-            )
+            cancelLegacyWorkOnce(context)
         }
 
+        @Deprecated("Google Drive backup dinonaktifkan.")
         fun runNow(context: Context, pubkeyHex: String) {
-            val cleanPub = pubkeyHex.trim().lowercase()
-            if (cleanPub.isBlank()) return
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val req = OneTimeWorkRequestBuilder<DriveBackupWorker>()
-                .setConstraints(constraints)
-                .setInputData(androidx.work.workDataOf(KEY_PUBKEY to cleanPub, KEY_MANUAL to true))
-                .build()
-            WorkManager.getInstance(context).enqueue(req)
+            cancelLegacyWorkOnce(context)
         }
 
         fun cancel(context: Context, pubkeyHex: String) {
             val cleanPub = pubkeyHex.trim().lowercase()
-            if (cleanPub.isBlank()) return
-            WorkManager.getInstance(context).cancelUniqueWork(BackupSnapshotBuilder.workName(cleanPub))
+            val uid = BackupSnapshotBuilder.activeFirebaseUid(context)
+            val name = BackupSnapshotBuilder.workName(uid.ifBlank { cleanPub.ifBlank { "none" } })
+            runCatching { WorkManager.getInstance(context).cancelUniqueWork(name) }
+            if (cleanPub.isNotBlank()) runCatching { WorkManager.getInstance(context).cancelUniqueWork(BackupSnapshotBuilder.workName(cleanPub)) }
         }
 
         fun cancelAllForAccount(context: Context, pubkeyHex: String) {
             cancel(context, pubkeyHex)
         }
+
+        /** Batalkan antrean worker Drive lama secara aman (idempotent). */
+        fun cancelLegacyWorkOnce(context: Context) {
+            val wm = runCatching { WorkManager.getInstance(context) }.getOrNull() ?: return
+            val prefs = context.getSharedPreferences(PREFS_LEGACY_CLEANUP, Context.MODE_PRIVATE)
+            val uid = BackupSnapshotBuilder.activeFirebaseUid(context)
+            val pub = BackupSnapshotBuilder.activePubkey(context)
+            if (uid.isNotBlank()) runCatching { wm.cancelUniqueWork(BackupSnapshotBuilder.workName(uid)) }
+            if (pub.isNotBlank()) runCatching { wm.cancelUniqueWork(BackupSnapshotBuilder.workName(pub)) }
+            // Tag "DriveBackupWorker" dipakai untuk worker lama yang mungkin punya tag implisit; aman walau tidak ada.
+            runCatching { wm.cancelAllWorkByTag(TAG) }
+            // Tandai bahwa cleanup global sudah pernah dicoba; cancellation by uid/pub tetap boleh dipanggil lagi.
+            if (!prefs.getBoolean(KEY_LEGACY_DRIVE_WORK_CANCELLED, false)) {
+                prefs.edit().putBoolean(KEY_LEGACY_DRIVE_WORK_CANCELLED, true).apply()
+            }
+        }
+
+        /** Panggil saat UID sudah diketahui agar nama work berbasis UID juga dibatalkan. */
+        fun cancelLegacyWorkForUid(context: Context, firebaseUid: String) {
+            val uid = firebaseUid.trim()
+            if (uid.isBlank()) return
+            val wm = runCatching { WorkManager.getInstance(context) }.getOrNull() ?: return
+            runCatching { wm.cancelUniqueWork(BackupSnapshotBuilder.workName(uid)) }
+        }
     }
 }
+

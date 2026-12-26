@@ -4,7 +4,6 @@ import android.util.Log
 import com.sixcy.randooom.BuildConfig
 import com.sixcy.randooom.nostr.NostrSignerManager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -13,9 +12,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlin.math.min
 
 object BackendConfig {
     val baseUrl: String = normalizeHttpBaseUrl(BuildConfig.BACKEND_BASE_URL)
@@ -65,7 +61,8 @@ object BackendConfig {
 class BackendMisconfiguredException(message: String) : IllegalStateException(message)
 
 class RandooomBackend(
-    private val signerProvider: () -> NostrSignerManager?
+    private val signerProvider: () -> NostrSignerManager?,
+    private val firebaseTokenProvider: (suspend () -> String?)? = null
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -80,11 +77,32 @@ class RandooomBackend(
         .retryOnConnectionFailure(true)
         .build()
 
+    @Volatile private var cachedFirebaseIdToken: String? = null
+    fun setCachedFirebaseIdToken(token: String?) { cachedFirebaseIdToken = token?.trim()?.takeIf { it.isNotBlank() } }
+
     private fun signer(): NostrSignerManager = signerProvider() ?: error("Nostr signer not ready")
 
-    private fun authHeader(url: String, method: String, body: String? = null): String {
+    private fun nip98AuthHeader(url: String, method: String, body: String? = null): String {
         val token = signer().signNip98AuthHeader(url = url, method = method, payloadBody = body)
         return "Nostr $token"
+    }
+
+    private suspend fun authHeaderValue(url: String, method: String, body: String? = null): String {
+        val firebaseToken = runCatching { firebaseTokenProvider?.invoke() }.getOrNull()?.trim().orEmpty()
+        if (firebaseToken.isNotBlank()) {
+            cachedFirebaseIdToken = firebaseToken
+            return "Bearer $firebaseToken"
+        }
+        val cached = cachedFirebaseIdToken
+        if (!cached.isNullOrBlank()) return "Bearer $cached"
+        // Fallback sementara untuk endpoint lama.
+        return nip98AuthHeader(url, method, body)
+    }
+
+    private fun authHeaderValueSync(url: String, method: String, body: String? = null): String {
+        val cached = cachedFirebaseIdToken
+        if (!cached.isNullOrBlank()) return "Bearer $cached"
+        return nip98AuthHeader(url, method, body)
     }
 
     private suspend fun postJson(path: String, payload: JSONObject): JSONObject = withContext(Dispatchers.IO) {
@@ -94,7 +112,7 @@ class RandooomBackend(
         val req = Request.Builder()
             .url(url)
             .post(bodyStr.toRequestBody("application/json".toMediaType()))
-            .header("Authorization", authHeader(url, "POST", bodyStr))
+            .header("Authorization", authHeaderValue(url, "POST", bodyStr))
             .build()
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
@@ -110,7 +128,7 @@ class RandooomBackend(
         val req = Request.Builder()
             .url(url)
             .delete(bodyStr.toRequestBody("application/json".toMediaType()))
-            .header("Authorization", authHeader(url, "DELETE", bodyStr))
+            .header("Authorization", authHeaderValue(url, "DELETE", bodyStr))
             .build()
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
@@ -133,6 +151,22 @@ class RandooomBackend(
         val payload = JSONObject().apply { put("fcmToken", fcmToken) }
         runCatching { deleteJson("/v1/auth/fcm", payload) }
             .onFailure { Log.w(TAG, "deleteFcmToken failed: ${it.message}") }
+    }
+
+    suspend fun registerFirebaseBinding(uid: String, npub: String, displayName: String, email: String) {
+        val url = BackendConfig.safeHttpUrlOrNull("/v1/auth/firebase-bind")
+            ?: throw BackendMisconfiguredException(BackendConfig.CONFIG_NOT_READY_MESSAGE)
+        val payload = JSONObject().apply {
+            put("firebaseUid", uid)
+            put("npub", npub)
+            put("displayName", displayName)
+            put("email", email)
+            put("appId", BuildConfig.APPLICATION_ID)
+            // Proof-of-possession: NIP-98 token signed by local Nostr key for this URL.
+            put("nostrProof", signer().signNip98AuthHeader(url = url, method = "POST", payloadBody = null))
+        }
+        runCatching { postJson("/v1/auth/firebase-bind", payload) }
+            .onFailure { Log.w(TAG, "registerFirebaseBinding failed: ${it.message}") }
     }
 
     suspend fun joinRandomMatchmaking(): JSONObject {
@@ -165,14 +199,14 @@ class RandooomBackend(
     fun buildPresenceWsRequest(targetPubkey: String? = null): Request {
         val base = BackendConfig.requireWsUrl("/v1/ws/presence") +
             (if (!targetPubkey.isNullOrBlank()) "?pubkey=$targetPubkey" else "")
-        val auth = authHeader(base, "GET", null)
+        val auth = authHeaderValueSync(base, "GET", null)
         return Request.Builder().url(base).header("Authorization", auth).build()
     }
 
     fun buildRoomWsRequest(roomId: String): Request {
         val cleanRoomId = roomId.trim()
         val base = BackendConfig.requireWsUrl("/v1/ws/room/$cleanRoomId")
-        val auth = authHeader(base, "GET", null)
+        val auth = authHeaderValueSync(base, "GET", null)
         return Request.Builder().url(base).header("Authorization", auth).build()
     }
 

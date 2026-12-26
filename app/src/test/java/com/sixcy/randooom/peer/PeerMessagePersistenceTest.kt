@@ -113,4 +113,50 @@ class PeerMessagePersistenceTest {
         val savedContent = JSONObject(savedAgain).optString("content")
         assertEquals(wireCipher, savedContent) // original ciphertext preserved (not placeholder encrypted)
     }
+
+    @Test
+    fun rawEncryptedContent_isPersistedToLocalJson_andRestored_whenDecryptFails() {
+        val sender = "alicepubkey000000000000000000000000000000000000000000000000000001"
+        val target = "bobpubkey0000000000000000000000000000000000000000000000000000002"
+        val unknownSecret = "secret-tidak-dapat-dedukasi"
+        val rawCipher = EncryptionHelper.encrypt("pesan butuh kunci", unknownSecret)
+        val msg = PeerMessage(
+            type = "private",
+            senderId = sender,
+            senderName = "Alice",
+            targetId = target,
+            content = EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER,
+            rawEncryptedContent = rawCipher
+        )
+        val json = msg.toJson()
+        val obj = JSONObject(json)
+        // content must carry the original ciphertext, never the placeholder
+        assertEquals(rawCipher, obj.getString("content"))
+        assertEquals(rawCipher, obj.getString("rawEncryptedContent"))
+        val loaded = PeerMessage.parseJson(json)
+        requireNotNull(loaded)
+        assertEquals(EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER, loaded.content)
+        assertEquals(rawCipher, loaded.rawEncryptedContent)
+    }
+
+    @Test
+    fun legacyJsonWithPlaceholderContent_andRawEncryptedKey_readsOriginalCiphertext() {
+        val sender = "alicepubkey000000000000000000000000000000000000000000000000000001"
+        val target = "bobpubkey0000000000000000000000000000000000000000000000000000002"
+        val unknownSecret = "secret-tidak-dapat-dedukasi"
+        val rawCipher = EncryptionHelper.encrypt("pesan lama butuh kunci", unknownSecret)
+        val obj = JSONObject()
+            .put("id", "m9")
+            .put("type", "private")
+            .put("senderId", sender)
+            .put("senderName", "Alice")
+            .put("targetId", target)
+            .put("content", EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER)
+            .put("rawEncryptedContent", rawCipher)
+            .put("timestamp", 1234L)
+        val loaded = PeerMessage.parseJson(obj.toString())
+        requireNotNull(loaded)
+        assertEquals(EncryptionHelper.DECRYPT_FAIL_PLACEHOLDER, loaded.content)
+        assertEquals(rawCipher, loaded.rawEncryptedContent)
+    }
 }

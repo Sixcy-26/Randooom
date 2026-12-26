@@ -1,4 +1,4 @@
-package com.sixcy.randooom.ui
+﻿package com.sixcy.randooom.ui
 
 object ReactionEmojiResolver {
     private val shortcodeMap = mapOf(
@@ -22,8 +22,12 @@ object ReactionEmojiResolver {
         "100" to "💯",
         "rocket" to "🚀",
         "wow" to "😮",
-        "angry" to "😡"
+        "angry" to "😡",
+        "ok" to "👌",
+        "party" to "🎉"
     )
+
+    val defaultPicker: List<String> = listOf("👍", "❤️", "😂", "🔥", "😢")
 
     fun resolve(raw: String?): String {
         val s = raw?.trim().orEmpty()
@@ -41,7 +45,7 @@ object ReactionEmojiResolver {
         if (s.any { it.code > 127 } && s.length <= 16 && !s.contains('{') && !s.contains("\"")) return s
 
         // Common broken placeholder chars from encoding issues -> default thumbs up
-        if (s.all { it == '?' || it == '�' || it == ' ' }) return "👍"
+        if (s.all { it == '?' || it == '\uFFFD' || it == ' ' }) return "👍"
 
         // Unknown/corrupt payload (json/event id/code) -> safe fallback
         if (s.length > 16 || s.contains('{') || s.contains("event", true)) return "👍"
