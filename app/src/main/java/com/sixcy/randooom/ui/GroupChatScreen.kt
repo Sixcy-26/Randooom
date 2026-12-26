@@ -32,11 +32,13 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoCamera
 import com.sixcy.randooom.peer.ProfilePhotoHelper
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material3.*
@@ -64,6 +66,57 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@Composable
+private fun OutgoingMediaStatusOverlay(
+    state: String?,
+    error: String?,
+    onRetry: () -> Unit
+) {
+    if (state.isNullOrBlank()) return
+    when (state) {
+        "UPLOADING", "SENDING_EVENT" -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Surface(shape = RoundedCornerShape(12.dp), color = Color.Black.copy(alpha = 0.45f)) {
+                    Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state == "UPLOADING") "Mengunggah..." else "Mengirim...", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        "SENT" -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xCC1B5E20), modifier = Modifier.padding(6.dp)) {
+                    Text("Terkirim", color = Color.White, fontSize = 9.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                }
+            }
+        }
+        "FAILED_UPLOAD", "FAILED_SEND" -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(onClick = onRetry),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(10.dp)) {
+                    Text("⚠", color = Color(0xFFFFCDD2), fontSize = 20.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (state == "FAILED_UPLOAD") "Gagal upload • Ketuk untuk kirim ulang" else "Gagal kirim • Ketuk untuk kirim ulang",
+                        color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold
+                    )
+                    if (!error.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(error.take(60), color = Color.White.copy(alpha = 0.85f), fontSize = 9.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun GroupChatScreen(
@@ -74,6 +127,10 @@ fun GroupChatScreen(
     onlineUserCount: Int,
     groupName: String = "Randooom Chat Global",
     senderPhotos: Map<String, String?> = emptyMap(),
+    resolveName: (String) -> String = { id -> id.take(10) },
+    resolveUsername: (String) -> String = { "" },
+    mentionCandidates: List<MentionCandidate> = emptyList(),
+    onOpenProfile: (String) -> Unit = {},
     onBack: (() -> Unit)? = null,
     isOnlineConnected: Boolean = true,
     groupCallActive: Boolean = false,
@@ -91,13 +148,23 @@ fun GroupChatScreen(
     onAddMember: ((String) -> Unit)? = null,
     onKickMember: ((String) -> Unit)? = null,
     onAddFriend: ((String) -> Unit)? = null,
-    onSendMessage: (String, String?, String?, String?) -> Unit,
+    onSendMessage: (String, String?, String?, String?) -> Boolean,
     onSendPing: () -> Unit,
     onSendAttachment: (String, String) -> Unit = { _, _ -> },
     onSendReaction: (String, String) -> Unit = { _, _ -> },
+    onRetryMedia: (String) -> Unit = {},
     onClearChat: () -> Unit = {}
 ) {
     var inputText by remember { mutableStateOf("") }
+    val mentionQuery = activeMentionQuery(inputText)
+    val mentionSuggestions = remember(mentionQuery, mentionCandidates) {
+        val q = mentionQuery?.trim()?.lowercase().orEmpty()
+        if (mentionQuery == null) emptyList() else mentionCandidates.filter { c ->
+            val uname = c.username.trim().lowercase()
+            val name = c.displayName.trim().lowercase()
+            q.isEmpty() || uname.contains(q) || name.contains(q)
+        }.take(5)
+    }
     val listState = rememberLazyListState()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -270,6 +337,8 @@ fun GroupChatScreen(
 
     var showClearDialog by remember { mutableStateOf(false) }
     var showGroupInfoDialog by remember { mutableStateOf(false) }
+    var confirmDeleteGroup by remember { mutableStateOf(false) }
+    var confirmLeaveGroup by remember { mutableStateOf(false) }
     var playingVideoUri by remember { mutableStateOf<Uri?>(null) }
     if (showClearDialog) {
         AlertDialog(
@@ -307,13 +376,16 @@ fun GroupChatScreen(
                         items(memberUsers, key = { it.id }) { member ->
                             val isMe = member.id == currentUser?.id?.trim()?.lowercase()
                             val isFriend = member.isFriend
+                            val displayName = member.fullName.ifBlank { member.username.ifBlank { resolveName(member.id) } }
                             Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                                 Text(
-                                    text = member.fullName.ifBlank { member.id.take(8) } + if (isMe) " (Anda)" else "",
+                                    text = displayName + if (isMe) " (Anda)" else "",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Text(text = member.id.take(12) + "...", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (!isMe) {
+                                    Text(text = member.id.take(12) + "...", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (!isMe && !isFriend && onAddFriend != null) {
                                         TextButton(onClick = { onAddFriend(member.id) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
@@ -349,13 +421,13 @@ fun GroupChatScreen(
                 Column {
                     if (canManageGroup && onDeleteGroup != null) {
                         Button(
-                            onClick = { showGroupInfoDialog = false; onDeleteGroup() },
+                            onClick = { showGroupInfoDialog = false; confirmDeleteGroup = true },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                         ) { Text("Hapus Grup") }
                         Spacer(modifier = Modifier.height(6.dp))
                     }
                     Button(
-                        onClick = { showGroupInfoDialog = false; onLeaveGroup() },
+                        onClick = { showGroupInfoDialog = false; confirmLeaveGroup = true },
                         colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Coral)
                     ) { Text("Keluar Grup", color = Color.White) }
                 }
@@ -366,12 +438,53 @@ fun GroupChatScreen(
         )
     }
 
+    if (confirmDeleteGroup && onDeleteGroup != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteGroup = false },
+            title = { Text("Hapus Grup") },
+            text = { Text("Apakah Anda yakin ingin menghapus grup ini? Semua anggota dan riwayat pesan grup akan dihapus.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteGroup = false
+                        onDeleteGroup()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Hapus") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteGroup = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    if (confirmLeaveGroup && onLeaveGroup != null) {
+        AlertDialog(
+            onDismissRequest = { confirmLeaveGroup = false },
+            title = { Text("Keluar Grup") },
+            text = { Text("Apakah Anda yakin ingin keluar dari grup ini?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmLeaveGroup = false
+                        onLeaveGroup()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AuroraColors.Coral)
+                ) { Text("Keluar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLeaveGroup = false }) { Text("Batal") }
+            }
+        )
+    }
+
     playingVideoUri?.let { uri ->
         VideoPlayerDialog(uri = uri, onDismiss = { playingVideoUri = null })
     }
 
     Column(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
     ) {
         // Top Banner Header
         Surface(
@@ -406,10 +519,15 @@ fun GroupChatScreen(
                         color = AuroraColors.HeaderInk
                     )
                     val groupStatus = if (isP2pReady) OnlineStatusState.ONLINE_FOREGROUND else OnlineStatusState.OFFLINE
+                    val groupSubtitle = if (memberUsers.isNotEmpty()) {
+                        "${memberUsers.size} anggota • $connectedPeerCount terhubung P2P"
+                    } else {
+                        groupStatus.label
+                    }
                     Text(
-                        text = groupStatus.label,
+                        text = groupSubtitle,
                         fontSize = 11.sp,
-                        color = groupStatus.color
+                        color = if (memberUsers.isNotEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else groupStatus.color
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -421,10 +539,10 @@ fun GroupChatScreen(
                             Icon(Icons.Default.Videocam, contentDescription = "Group Video Call", tint = AuroraColors.HeaderInk)
                         }
                     }
-                    IconButton(onClick = { showClearDialog = true }) {
+                    IconButton(onClick = { showGroupInfoDialog = true }) {
                         Icon(
-                            imageVector = Icons.Default.DeleteSweep,
-                            contentDescription = "Bersihkan Chat",
+                            imageVector = Icons.Default.Info,
+                            contentDescription = "Info grup",
                             tint = AuroraColors.HeaderInk
                         )
                     }
@@ -489,12 +607,14 @@ fun GroupChatScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         if (!isMe) {
-                            UserAvatar(
-                                name = msg.senderName,
-                                photoBase64 = senderPhotos[msg.senderId],
-                                size = 28.dp,
-                                fontSize = 11.sp
-                            )
+                            Box(modifier = Modifier.clickable { onOpenProfile(msg.senderId) }) {
+                                UserAvatar(
+                                    name = resolveName(msg.senderId).ifBlank { msg.senderName },
+                                    photoBase64 = senderPhotos[msg.senderId],
+                                    size = 28.dp,
+                                    fontSize = 11.sp
+                                )
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
                         }
 
@@ -547,10 +667,11 @@ fun GroupChatScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(6.dp)) {
                                         Text(
-                                            text = msg.senderName.ifBlank { "Pengguna" },
+                                            text = resolveName(msg.senderId).ifBlank { msg.senderName.ifBlank { "Pengguna" } },
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = AuroraColors.Cyan
+                                            color = AuroraColors.Cyan,
+                                            modifier = Modifier.clickable { if (msg.senderId.isNotBlank()) onOpenProfile(msg.senderId) }
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         if (bitmap != null) {
@@ -580,33 +701,71 @@ fun GroupChatScreen(
                                     color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                                     modifier = Modifier
                                         .widthIn(max = 260.dp)
-                                        .clickable {
-                                            runCatching {
-                                                val localUri = com.sixcy.randooom.peer.MediaStorageHelper.getOrSaveLocalMediaUri(context, msg.id, "video", msg.content)
-                                                if (localUri != null) {
-                                                    playingVideoUri = localUri
-                                                } else {
-                                                    Toast.makeText(context, "Video tidak bisa dibuka.", Toast.LENGTH_SHORT).show()
+                                        .combinedClickable(
+                                            onClick = {
+                                                runCatching {
+                                                    val file = com.sixcy.randooom.peer.MediaStorageHelper.ensureLocalMediaFile(context, msg.id, "video", msg.content)
+                                                    if (file != null && file.exists() && file.length() > 0) {
+                                                        playingVideoUri = Uri.fromFile(file)
+                                                    } else {
+                                                        Toast.makeText(context, "Video belum siap. Coba lagi.", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }.onFailure {
+                                                    Toast.makeText(context, "Gagal membuka video.", Toast.LENGTH_SHORT).show()
                                                 }
-                                            }.onFailure {
-                                                Toast.makeText(context, "Video tidak bisa dibuka.", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
+                                            },
+                                            onLongClick = { selectedMessage = msg }
+                                        )
                                 ) {
-                                    Column(modifier = Modifier.padding(10.dp)) {
+                                    val mediaState = remember(msg.id, msg.content) { com.sixcy.randooom.peer.MediaStorageHelper.getState(context, msg.id, "video") }
+                                    LaunchedEffect(msg.id, msg.content) {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.sixcy.randooom.peer.MediaStorageHelper.ensureLocalMediaFile(context, msg.id, "video", msg.content)
+                                        }
+                                    }
+                                    val localFile = remember(msg.id, msg.content, mediaState.status) { com.sixcy.randooom.peer.MediaStorageHelper.getLocalFile(context, msg.id, "video", msg.content) }
+                                    val thumbBitmap = remember(localFile?.absolutePath, mediaState.thumbPath) {
+                                        val tp = mediaState.thumbPath ?: com.sixcy.randooom.peer.MediaStorageHelper.getState(context, msg.id, "video").thumbPath
+                                        tp?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
+                                    }
+                                    Column(modifier = Modifier.padding(6.dp)) {
                                         Text(
-                                            text = msg.senderName.ifBlank { "Pengguna" },
+                                            text = resolveName(msg.senderId).ifBlank { msg.senderName.ifBlank { "Pengguna" } },
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = AuroraColors.Cyan
+                                            color = AuroraColors.Cyan,
+                                            modifier = Modifier.clickable { if (msg.senderId.isNotBlank()) onOpenProfile(msg.senderId) }
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
-                                        Text("📹 Video (ketuk untuk buka)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(170.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.Black),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (thumbBitmap != null) {
+                                                Image(bitmap = thumbBitmap.asImageBitmap(), contentDescription = "Thumbnail video", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                            }
+                                            Surface(shape = RoundedCornerShape(24.dp), color = Color.Black.copy(alpha = 0.45f)) {
+                                                Icon(Icons.Default.PlayArrow, contentDescription = "Putar video", tint = Color.White, modifier = Modifier.padding(10.dp).size(28.dp))
+                                            }
+                                            val dur = mediaState.durationMs.takeIf { it > 0L } ?: com.sixcy.randooom.peer.MediaStorageHelper.getState(context, msg.id, "video").durationMs
+                                            val label = when {
+                                                localFile == null || (localFile != null && !localFile.exists()) -> "Mengunduh..."
+                                                dur > 0L -> com.sixcy.randooom.peer.MediaStorageHelper.formatDuration(dur)
+                                                else -> "Video"
+                                            }
+                                            Surface(shape = RoundedCornerShape(8.dp), color = Color.Black.copy(alpha = 0.55f), modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
+                                                Text(label, color = Color.White, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                            }
+                                        }
                                         Text(
                                             text = timeStr,
                                             fontSize = 10.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.align(Alignment.End).padding(top = 4.dp)
+                                            modifier = Modifier.align(Alignment.End).padding(top = 4.dp, end = 2.dp)
                                         )
                                     }
                                 }
@@ -615,11 +774,11 @@ fun GroupChatScreen(
                                     horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
                                 ) {
                                     Text(
-                                        text = msg.senderName.ifBlank { "Pengguna" },
+                                        text = resolveName(msg.senderId).ifBlank { msg.senderName.ifBlank { "Pengguna" } },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isMe) AuroraColors.Violet2 else AuroraColors.Cyan,
-                                        modifier = Modifier.padding(bottom = 2.dp)
+                                        modifier = Modifier.padding(bottom = 2.dp).clickable { if (msg.senderId.isNotBlank()) onOpenProfile(msg.senderId) }
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(18.dp),
@@ -649,17 +808,21 @@ fun GroupChatScreen(
                                     horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
                                 ) {
                                     Text(
-                                        text = msg.senderName.ifBlank { "Pengguna" },
+                                        text = resolveName(msg.senderId).ifBlank { msg.senderName.ifBlank { "Pengguna" } },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isMe) AuroraColors.Violet2 else AuroraColors.Cyan,
-                                        modifier = Modifier.padding(bottom = 2.dp)
+                                        modifier = Modifier.padding(bottom = 2.dp).clickable { if (msg.senderId.isNotBlank()) onOpenProfile(msg.senderId) }
                                     )
                                     AuroraMessageBubble(
                                         isOutgoing = isMe,
                                         text = msg.content,
                                         time = timeStr,
-                                        msgStatus = msg.msgStatus
+                                        msgStatus = msg.msgStatus,
+                                        mentionPubkeys = msg.mentions,
+                                        resolveName = resolveName,
+                                        resolveUsername = resolveUsername,
+                                        onMentionClick = onOpenProfile
                                     )
                                 }
                             }
@@ -669,7 +832,7 @@ fun GroupChatScreen(
                                     modifier = Modifier.padding(top = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    msg.reactions.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
+                                    msg.reactions.values.map { ReactionEmojiResolver.resolve(it) }.groupingBy { it }.eachCount().forEach { (emoji, count) ->
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
                                             color = MaterialTheme.colorScheme.surfaceVariant
@@ -747,7 +910,7 @@ fun GroupChatScreen(
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("👍", "❤️", "😂", "🔥", "😮").forEach { emoji ->
+                            listOf("👍", "❤️", "😂", "🔥", "😢").forEach { emoji ->
                                 TextButton(onClick = {
                                     onSendReaction(actionMsg.id, emoji)
                                     selectedMessage = null
@@ -848,10 +1011,28 @@ fun GroupChatScreen(
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
             border = BorderStroke(1.dp, AuroraColors.Line)
         ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+                if (mentionSuggestions.isNotEmpty()) {
+                    Surface(color = AuroraColors.Glass2, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            mentionSuggestions.forEach { c ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable { inputText = applyMentionCompletion(inputText, c) }.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(c.displayName.ifBlank { c.username.ifBlank { c.pubkey.take(10) } }, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = AuroraColors.Ink)
+                                    if (c.username.isNotBlank()) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("@${c.username.removePrefix("@")}", fontSize = 12.sp, color = AuroraColors.Cyan)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(8.dp),
+                    .fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { showMediaPicker = true }) {
@@ -889,10 +1070,13 @@ fun GroupChatScreen(
 
                 IconButton(
                     onClick = {
-                        if (inputText.trim().isNotEmpty()) {
-                            onSendMessage(inputText, replyTo?.id, replyTo?.senderName, replyTo?.content)
-                            inputText = ""
-                            replyTo = null
+                        val text = inputText.trim()
+                        if (text.isNotEmpty()) {
+                            val ok = onSendMessage(text, replyTo?.id, replyTo?.senderName, replyTo?.content)
+                            if (ok) {
+                                inputText = ""
+                                replyTo = null
+                            }
                         }
                     },
                     modifier = Modifier
@@ -906,6 +1090,7 @@ fun GroupChatScreen(
                         tint = MaterialTheme.colorScheme.onPrimary
                     )
                 }
+            }
             }
         }
 

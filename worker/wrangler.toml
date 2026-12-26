@@ -1,0 +1,44 @@
+﻿name = "randooom-backend"
+main = "src/index.ts"
+compatibility_date = "2026-03-17"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# Non-secret defaults. Override in wrangler.toml environment or dashboard as needed.
+ALLOWED_ORIGIN = "*"
+FIREBASE_PROJECT_ID = "randooom-41660"
+
+[[durable_objects.bindings]]
+name = "USER_PRESENCE_DO"
+class_name = "UserPresenceDO"
+
+[[durable_objects.bindings]]
+name = "MATCHMAKER_DO"
+class_name = "MatchmakerDO"
+
+[[durable_objects.bindings]]
+name = "RANDOM_ROOM_DO"
+class_name = "RandomRoomDO"
+
+[[durable_objects.bindings]]
+name = "CALL_SESSION_DO"
+class_name = "CallSessionDO"
+
+[[durable_objects.bindings]]
+name = "FCM_REGISTRY_DO"
+class_name = "FcmRegistryDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserPresenceDO", "MatchmakerDO", "RandomRoomDO", "CallSessionDO"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["FcmRegistryDO"]
+
+# Secrets (set via `wrangler secret put`):
+# - LIVEKIT_API_KEY
+# - LIVEKIT_API_SECRET
+# - LIVEKIT_URL
+# - FCM_SERVICE_ACCOUNT_JSON   (full service account JSON string)
+# - NIP98_ALLOWED_PUBKEYS      (optional CSV allowlist; empty = allow any valid NIP-98 pubkey)

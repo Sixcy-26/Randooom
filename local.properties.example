@@ -1,0 +1,6 @@
+﻿# Salin nilai ini ke local.properties (file lokal, jangan di-commit).
+# Jangan pakai tanda kutip. Jangan pakai / di akhir URL.
+# Contoh backend Randooom (isi sesuai deployment Anda):
+BACKEND_BASE_URL=https://randooom-backend.randooom.workers.dev
+BACKEND_WS_URL=wss://randooom-backend.randooom.workers.dev
+LIVEKIT_URL=wss://<project>.livekit.cloud

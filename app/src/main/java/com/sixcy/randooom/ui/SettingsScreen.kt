@@ -1,4 +1,4 @@
-package com.sixcy.randooom.ui
+﻿package com.sixcy.randooom.ui
 
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -93,6 +93,13 @@ fun SettingsScreen(
     onRequestAppPermissions: () -> Unit = {},
     onUnblockUser: (String) -> Unit = {},
     onCheckUpdate: (((Boolean, String, String, String) -> Unit) -> Unit)? = null,
+    firebaseName: String = "",
+    firebaseEmail: String = "",
+    firebaseProvider: String = "",
+    firebaseUid: String = "",
+    onResetPassword: () -> Unit = {},
+    onLogout: () -> Unit = {},
+    onChangeBackupPin: suspend (currentPin: CharArray, newPin: CharArray, confirmNewPin: CharArray) -> Unit = { _, _, _ -> },
     onClearAllDataAndReset: () -> Unit = {}
 ) {
     var page by remember { mutableStateOf(SettingsPage.MAIN) }
@@ -116,7 +123,7 @@ fun SettingsScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
             when (page) {
                 SettingsPage.MAIN -> SettingsMainMenu(currentUser = currentUser, onOpen = { page = it })
-                SettingsPage.ACCOUNT -> AccountSettings(currentUser, blockedUsers, onUpdateFullName, onUpdateStatus, onUpdateProfilePhoto, onUnblockUser, onCreateEncryptedBackup, onGetBackupFileName, isCreatingBackup, onClearAllDataAndReset)
+                SettingsPage.ACCOUNT -> AccountSettings(currentUser, blockedUsers, onUpdateFullName, onUpdateStatus, onUpdateProfilePhoto, onUnblockUser, firebaseName, firebaseEmail, firebaseProvider, firebaseUid, onResetPassword, onLogout, onChangeBackupPin, onClearAllDataAndReset)
                 SettingsPage.APPEARANCE -> AppearanceSettings(currentThemeMode, onThemeChange)
                 SettingsPage.CHATS -> ChatsSettings(onExportBackup, onRestoreBackup, onClearAllChats, isDeletingEvents, onRequestDeleteMyRelayEvents)
                 SettingsPage.NOTIFICATIONS -> NotificationSettings(friends = friends, chatGroups = chatGroups)
@@ -135,15 +142,22 @@ private fun SettingsMainMenu(currentUser: PeerUser?, onOpen: (SettingsPage) -> U
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val displayName = currentUser?.fullName?.takeIf { it.isNotBlank() }
+                ?: currentUser?.username?.takeIf { it.isNotBlank() }
+                ?: "Pengguna"
+            val username = currentUser?.username?.trim()?.removePrefix("@").orEmpty()
             UserAvatar(
-                name = currentUser?.fullName ?: "R",
+                name = displayName,
                 photoBase64 = currentUser?.photoBase64,
                 size = 64.dp,
                 fontSize = 24.sp
             )
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(currentUser?.fullName ?: "Pengguna", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = AuroraColors.HeaderInk)
+                Text(displayName, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = AuroraColors.HeaderInk)
+                if (username.isNotBlank()) {
+                    Text("@$username", fontSize = 12.sp, color = AuroraColors.HeaderInk.copy(alpha = 0.75f), maxLines = 1)
+                }
                 Text(currentUser?.statusMessage ?: "Available", fontSize = 13.sp, color = AuroraColors.HeaderInk.copy(alpha = 0.8f), maxLines = 1)
             }
         }
@@ -181,13 +195,17 @@ private fun AccountSettings(
     onUpdateStatus: (String) -> Unit,
     onUpdateProfilePhoto: (String) -> Unit,
     onUnblockUser: (String) -> Unit,
-    onCreateEncryptedBackup: suspend (String) -> String = { "" },
-    onGetBackupFileName: () -> String = { "cadangan-akun-randooom.json" },
-    isCreatingBackup: Boolean = false,
+    firebaseName: String = "",
+    firebaseEmail: String = "",
+    firebaseProvider: String = "",
+    firebaseUid: String = "",
+    onResetPassword: () -> Unit = {},
+    onLogout: () -> Unit = {},
+    onChangeBackupPin: suspend (currentPin: CharArray, newPin: CharArray, confirmNewPin: CharArray) -> Unit = { _, _, _ -> },
     onClearAllDataAndReset: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    var fullNameInput by remember { mutableStateOf(currentUser?.fullName ?: "") }
+    var fullNameInput by remember { mutableStateOf(currentUser?.fullName ?: firebaseName) }
     var statusInput by remember { mutableStateOf(currentUser?.statusMessage ?: "") }
     var savedMessage by remember { mutableStateOf("") }
     var photoMessage by remember { mutableStateOf("") }
@@ -214,21 +232,21 @@ private fun AccountSettings(
             localPhoto = compressed.base64
             onUpdateProfilePhoto(compressed.base64)
             val sizeKb = (compressed.sizeBytes + 1023) / 1024
-            photoMessage = "✓ Foto profil diperbarui (${sizeKb} KB)."
+            photoMessage = "Foto profil diperbarui (" + sizeKb + " KB)."
         }
     )
 
     SectionHeader("Profil")
     SettingsGroup {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             UserAvatar(name = fullNameInput.ifBlank { currentUser?.fullName ?: "R" }, photoBase64 = localPhoto, size = 72.dp, fontSize = 28.sp)
             Spacer(modifier = Modifier.width(14.dp))
             Column {
                 Text("Foto profil", fontWeight = FontWeight.SemiBold, color = AuroraColors.Ink)
-                Text("Lihat preview sebelum/sesudah diganti.", fontSize = 12.sp, color = AuroraColors.Muted)
+                Text("Pilih foto untuk akun kamu.", fontSize = 12.sp, color = AuroraColors.Muted)
             }
         }
         SettingsDivider()
@@ -242,7 +260,7 @@ private fun AccountSettings(
                 onUpdateFullName(fullNameInput)
                 onUpdateStatus(statusInput)
                 isSaving = false
-                savedMessage = "✓ Profil disimpan."
+                savedMessage = "Profil disimpan."
             }, enabled = !isSaving, shape = RoundedCornerShape(10.dp)) { Text(if (isSaving) "Menyimpan..." else "Simpan") }
             Spacer(modifier = Modifier.width(10.dp))
             OutlinedButton(onClick = { photoPickerLauncher.launch("image/*") }, enabled = !isProcessingPhoto, shape = RoundedCornerShape(10.dp)) {
@@ -254,25 +272,33 @@ private fun AccountSettings(
     }
 
     Spacer(modifier = Modifier.height(14.dp))
-    SectionHeader("Keamanan Akun")
-    AccountSecuritySection(
-        onCreateEncryptedBackup = onCreateEncryptedBackup,
-        isCreatingBackup = isCreatingBackup
-    )
+    SectionHeader("Akun Masuk")
+    SettingsGroup {
+        InfoRow("Nama", currentUser?.fullName?.takeIf { it.isNotBlank() } ?: firebaseName.ifBlank { "-" })
+        SettingsDivider()
+        InfoRow("Email", firebaseEmail.ifBlank { "-" })
+        SettingsDivider()
+        InfoRow("Metode masuk", firebaseProvider.ifBlank { "Email" })
+    }
 
     Spacer(modifier = Modifier.height(14.dp))
-    SectionHeader("Cadangan Akun")
-    AccountBackupSection(
-        onCreateEncryptedBackup = onCreateEncryptedBackup,
-        onGetBackupFileName = onGetBackupFileName,
-        isCreatingBackup = isCreatingBackup
-    )
+    SectionHeader("Keamanan Akun")
+    SettingsGroup {
+        if (!firebaseProvider.contains("google", ignoreCase = true)) {
+            SettingsActionRow(Icons.Default.Lock, "Ganti / Reset kata sandi", "Kirim link reset ke email kamu") { onResetPassword() }
+            SettingsDivider()
+        }
+        SettingsActionRow(Icons.Default.DeleteForever, "Keluar akun", "Keluar dari akun di perangkat ini", tint = Color(0xFFE53935)) { onLogout() }
+    }
+
+    Spacer(modifier = Modifier.height(14.dp))
+    PinBackupSection(firebaseUid = firebaseUid, onChangeBackupPin = onChangeBackupPin)
 
     Spacer(modifier = Modifier.height(14.dp))
     SectionHeader("Zona Berbahaya")
     SettingsGroup {
         var showResetDialog by remember { mutableStateOf(false) }
-        SettingsActionRow(Icons.Default.DeleteForever, "Hapus & Bersihkan Semua Data Nostr", "Hapus akun, kunci, dan seluruh data dari perangkat", tint = Color(0xFFE53935)) {
+        SettingsActionRow(Icons.Default.DeleteForever, "Hapus & Bersihkan Semua Data Nostr", "Hapus akun, kunci, dan seluruh data dari perangkat ini", tint = Color(0xFFE53935)) {
             showResetDialog = true
         }
         if (showResetDialog) {
@@ -282,7 +308,7 @@ private fun AccountSettings(
                 titleContentColor = Color.White,
                 textContentColor = Color.White,
                 title = { Text("Hapus & Bersihkan Semua Data Nostr", fontWeight = FontWeight.Bold) },
-                text = { Text("Tindakan ini akan menghapus total kunci akun Nostr, riwayat chat, dan seluruh data dari perangkat ini. Tindakan ini tidak dapat dibatalkan.") },
+                text = { Text("Tindakan ini akan menghapus total kunci akun, riwayat chat, dan seluruh data dari perangkat ini. Tindakan ini tidak dapat dibatalkan.") },
                 confirmButton = {
                     Button(onClick = {
                         showResetDialog = false
@@ -300,172 +326,107 @@ private fun AccountSettings(
 }
 
 @Composable
-private fun AccountSecuritySection(
-    onCreateEncryptedBackup: suspend (String) -> String,
-    isCreatingBackup: Boolean
+private fun PinBackupSection(
+    firebaseUid: String,
+    onChangeBackupPin: suspend (currentPin: CharArray, newPin: CharArray, confirmNewPin: CharArray) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var showPasswordDialog by remember { mutableStateOf(false) }
-    var newPass by remember { mutableStateOf("") }
-    var newPass2 by remember { mutableStateOf("") }
-    var showPassVis by remember { mutableStateOf(false) }
-    var passMessage by remember { mutableStateOf("") }
-
-    SettingsGroup {
-        SettingsActionRow(Icons.Default.Lock, "Buat / Ubah Password Akun", "Amankan akun dan siapkan file cadangan dengan password") {
-            newPass = ""
-            newPass2 = ""
-            passMessage = ""
-            showPasswordDialog = true
-        }
-        if (passMessage.isNotBlank()) InfoText(passMessage)
-    }
-
-    if (showPasswordDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!isCreatingBackup) showPasswordDialog = false },
-            containerColor = Color(0xFF13183B),
-            titleContentColor = Color.White,
-            textContentColor = Color.White,
-            shape = RoundedCornerShape(20.dp),
-            title = { Text("Buat Password Akun Baru", fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    Text("Masukkan password baru (minimal 8 karakter kombinasi huruf dan angka) untuk mengamankan akunmu.", fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = newPass,
-                        onValueChange = { newPass = it },
-                        label = { Text("Password Baru") },
-                        singleLine = true,
-                        visualTransformation = if (showPassVis) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = { IconButton(onClick = { showPassVis = !showPassVis }) { Icon(if (showPassVis) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null) } },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = newPass2,
-                        onValueChange = { newPass2 = it },
-                        label = { Text("Ulangi Password Baru") },
-                        singleLine = true,
-                        visualTransformation = if (showPassVis) VisualTransformation.None else PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (passMessage.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(passMessage, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        when {
-                            newPass.length < 8 -> passMessage = "Password minimal 8 karakter."
-                            !newPass.any { it.isLetter() } || !newPass.any { it.isDigit() } -> passMessage = "Password harus mengandung huruf dan angka."
-                            newPass != newPass2 -> passMessage = "Password tidak sama."
-                            else -> {
-                                scope.launch {
-                                    val res = runCatching { withContext(Dispatchers.Default) { onCreateEncryptedBackup(newPass) } }
-                                    res.onSuccess {
-                                        passMessage = "✓ Password akun berhasil dibuat dan diamankan!"
-                                        kotlinx.coroutines.delay(1200)
-                                        showPasswordDialog = false
-                                    }.onFailure { e ->
-                                        passMessage = e.message ?: "Gagal membuat password."
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    enabled = !isCreatingBackup
-                ) {
-                    Text(if (isCreatingBackup) "Memproses..." else "Simpan Password")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPasswordDialog = false }, enabled = !isCreatingBackup) {
-                    Text("Batal", color = Color.White)
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun AccountBackupSection(
-    onCreateEncryptedBackup: suspend (String) -> String,
-    onGetBackupFileName: () -> String,
-    isCreatingBackup: Boolean
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var password by remember { mutableStateOf("") }
-    var password2 by remember { mutableStateOf("") }
-    var showPass by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
     var showDialog by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var pendingJson by remember { mutableStateOf<String?>(null) }
 
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
-        val payload = pendingJson
-        pendingJson = null
-        if (uri == null || payload.isNullOrBlank()) {
-            status = "Penyimpanan file dibatalkan."; password = ""; password2 = ""; return@rememberLauncherForActivityResult
-        }
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(payload.toByteArray(Charsets.UTF_8)); it.flush() } ?: error("fail")
-                }.isSuccess
-            }
-            status = if (ok) "File cadangan akun berhasil disimpan." else "Gagal menyimpan file cadangan."
-            password = ""; password2 = ""
-        }
-    }
-
+    SectionHeader("Cadangan Akun")
     SettingsGroup {
-        SettingsActionRow(Icons.Default.Backup, "Simpan file cadangan akun", if (isCreatingBackup) "Menyiapkan cadangan..." else "Simpan file cadangan terenkripsi ke penyimpanan / Google Drive") {
-            showDialog = true; status = null
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Text("Cadangan PIN Aktif", fontWeight = FontWeight.SemiBold, color = AuroraColors.Ink)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Cadangan akunmu dilindungi dengan PIN. Jika lupa PIN, cadangan tidak bisa dipulihkan.",
+                fontSize = 13.sp,
+                color = AuroraColors.Muted
+            )
         }
-        if (status != null) InfoText(status!!)
+        SettingsDivider()
+        SettingsActionRow(Icons.Default.Lock, "Ganti PIN Cadangan", if (busy) "Sedang memproses..." else "Perbarui PIN cadangan akunmu") {
+            if (!busy) { message = null; showDialog = true }
+        }
+        if (!message.isNullOrBlank()) InfoText(message!!)
     }
 
     if (showDialog) {
+        var currentPin by remember { mutableStateOf("") }
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+        var localError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
-            onDismissRequest = { if (!isCreatingBackup) { showDialog = false; password = ""; password2 = "" } },
-            title = { Text("Simpan Cadangan Akun", fontWeight = FontWeight.Bold) },
+            onDismissRequest = { if (!busy) showDialog = false },
+            containerColor = Color(0xFF13183B),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = { Text("Ganti PIN Cadangan", fontWeight = FontWeight.Bold) },
             text = {
-                Column {
-                    Text("Masukkan password akun untuk mengunci file cadangan. Gunakan minimal 8 karakter kombinasi huruf dan angka.", fontSize = 13.sp, color = AuroraColors.Muted)
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Password Akun") }, singleLine = true, visualTransformation = if (showPass) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(), trailingIcon = { IconButton(onClick = { showPass = !showPass }) { Icon(if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null) } }, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = password2, onValueChange = { password2 = it }, label = { Text("Ulangi Password") }, singleLine = true, visualTransformation = if (showPass) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Masukkan PIN saat ini lalu buat PIN baru. Jika belum pernah membuat PIN cadangan, isi PIN baru saja.", fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
+                    OutlinedTextField(
+                        value = currentPin,
+                        onValueChange = { if (it.length <= 32) currentPin = it.filter { c -> c.isDigit() }; localError = null },
+                        label = { Text("PIN saat ini (kosongkan jika belum ada)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { if (it.length <= 32) newPin = it.filter { c -> c.isDigit() }; localError = null },
+                        label = { Text("PIN baru (minimal 6 angka)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = { if (it.length <= 32) confirmPin = it.filter { c -> c.isDigit() }; localError = null },
+                        label = { Text("Konfirmasi PIN baru") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!localError.isNullOrBlank()) Text(localError!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
             },
             confirmButton = {
-                Button(enabled = !isCreatingBackup, onClick = {
+                TextButton(enabled = !busy, onClick = {
+                    val cur = currentPin.trim()
+                    val np = newPin.trim()
+                    val cp = confirmPin.trim()
                     when {
-                        password.length < 8 -> { status = "Password minimal 8 karakter." }
-                        !password.any { it.isLetter() } || !password.any { it.isDigit() } -> { status = "Password harus mengandung kombinasi huruf dan angka." }
-                        password != password2 -> { status = "Password tidak sama." }
+                        firebaseUid.isBlank() -> localError = "Sesi akun tidak valid. Silakan masuk lagi."
+                        cur.isNotEmpty() && cur.length < 6 -> localError = "PIN saat ini minimal 6 angka."
+                        np.length < 6 -> localError = "PIN baru minimal 6 angka."
+                        np != cp -> localError = "PIN baru dan konfirmasi tidak sama."
                         else -> {
+                            busy = true
+                            localError = null
                             scope.launch {
-                                val result = runCatching { withContext(Dispatchers.Default) { onCreateEncryptedBackup(password) } }
-                                result.onSuccess { json ->
-                                    pendingJson = json
+                                val result = runCatching { onChangeBackupPin(cur.toCharArray(), np.toCharArray(), cp.toCharArray()) }
+                                busy = false
+                                result.onSuccess {
+                                    message = "PIN cadangan berhasil diperbarui."
                                     showDialog = false
-                                    saveLauncher.launch(onGetBackupFileName())
                                 }.onFailure { e ->
-                                    status = e.message ?: "Gagal membuat cadangan."
+                                    localError = e.message ?: "Gagal memperbarui PIN cadangan."
                                 }
                             }
                         }
                     }
-                }) { Text(if (isCreatingBackup) "Memproses..." else "Lanjut Simpan") }
+                }) { Text(if (busy) "Menyimpan..." else "Simpan", color = Color.White) }
             },
-            dismissButton = { TextButton(enabled = !isCreatingBackup, onClick = { showDialog = false; password = ""; password2 = "" }) { Text("Batal") } }
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showDialog = false }) { Text("Batal", color = Color.White) }
+            }
         )
     }
 }
@@ -952,6 +913,14 @@ private fun AppSettings(
     }
 }
 
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = AuroraColors.Muted, fontSize = 14.sp, modifier = Modifier.width(120.dp))
+        Text(value, color = AuroraColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
 @Composable
 private fun SectionHeader(title: String) {
     Text(

@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.ui
+package com.sixcy.randooom.ui
 
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -61,7 +61,7 @@ fun FriendsScreen(
             title = { Text("Hapus Teman", fontWeight = FontWeight.Bold) },
             text = {
                 Column {
-                    Text("Hapus ${target.fullName} (@${target.username}) dari Daftar Teman?")
+                    Text("Hapus ${target.fullName.ifBlank { "teman ini" }} dari daftar teman?")
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -102,7 +102,7 @@ fun FriendsScreen(
         AlertDialog(
             onDismissRequest = { chatToClear = null },
             title = { Text("Hapus Riwayat Chat", fontWeight = FontWeight.Bold) },
-            text = { Text("Hapus semua pesan chat dengan ${target.fullName}? Teman tidak akan terhapus dari Daftar Teman.") },
+            text = { Text("Hapus semua pesan chat dengan ${target.fullName.ifBlank { "teman ini" }}? Teman tidak akan dihapus dari daftar teman.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -147,7 +147,7 @@ fun FriendsScreen(
         if (showArchived) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showArchived = false }) {
-                    Text("← Kembali ke Chat Utama")
+                    Text("â† Kembali ke Chat Utama")
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Chat Diarsipkan", fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -164,7 +164,7 @@ fun FriendsScreen(
                     Text("Belum ada chat yang diarsipkan.", color = MaterialTheme.colorScheme.outline, fontSize = 14.sp)
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
                     items(archivedFriends, key = { it.id }) { friend ->
                         val isP2pConnected = connectedPeerIds.contains(friend.id)
                         val msgs = privateMessages[friend.id] ?: privateMessages[friend.id.lowercase()] ?: emptyList()
@@ -176,11 +176,15 @@ fun FriendsScreen(
                                 val statusState = friend.resolveOnlineState(isRelayConnected = true)
                                 val finalStatus = if (isP2pConnected && statusState == OnlineStatusState.OFFLINE) OnlineStatusState.ONLINE_FOREGROUND else statusState
 
-                                UserAvatar(name = friend.fullName, photoBase64 = friend.photoBase64, size = 46.dp, onlineStatus = finalStatus)
+                                val displayName = friend.fullName.ifBlank { friend.username.ifBlank { friend.id.take(10) } }
+                                val username = friend.username.trim().removePrefix("@")
+                                UserAvatar(name = displayName, photoBase64 = friend.photoBase64, size = 46.dp, onlineStatus = finalStatus)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(friend.fullName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                    Text("@${friend.username}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                    Text(displayName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                    if (username.isNotBlank()) {
+                                        Text("@$username", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                    }
                                     Text(last, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
                                 Box {
@@ -257,7 +261,7 @@ fun FriendsScreen(
                     }
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
                     items(sortedChats, key = { it.id }) { friend ->
                         val isP2pConnected = connectedPeerIds.contains(friend.id)
                         val msgs = privateMessages[friend.id] ?: privateMessages[friend.id.lowercase()] ?: emptyList()
@@ -272,8 +276,10 @@ fun FriendsScreen(
                                 val statusState = friend.resolveOnlineState(isRelayConnected = true)
                                 val finalStatus = if (isP2pConnected && statusState == OnlineStatusState.OFFLINE) OnlineStatusState.ONLINE_FOREGROUND else statusState
 
+                                val displayName = friend.fullName.ifBlank { friend.username.ifBlank { friend.id.take(10) } }
+                                val username = friend.username.trim().removePrefix("@")
                                 Box {
-                                    UserAvatar(name = friend.fullName, photoBase64 = friend.photoBase64, size = 46.dp, onlineStatus = finalStatus)
+                                    UserAvatar(name = displayName, photoBase64 = friend.photoBase64, size = 46.dp, onlineStatus = finalStatus)
                                     if (unreadCount > 0) {
                                         Surface(shape = CircleShape, color = AuroraColors.Coral, modifier = Modifier.align(Alignment.TopEnd)) {
                                             Text(if (unreadCount > 9) "9+" else unreadCount.toString(), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
@@ -283,7 +289,7 @@ fun FriendsScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(friend.fullName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f, fill = false))
+                                        Text(displayName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f, fill = false))
                                         if (isPinned) {
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Icon(Icons.Default.Pin, contentDescription = "Pinned", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
@@ -295,13 +301,14 @@ fun FriendsScreen(
                                             }
                                         }
                                     }
-                                    Text("@${friend.username}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                                    Text(last, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                        AuroraStatusDot(status = finalStatus)
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(finalStatus.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (username.isNotBlank()) {
+                                        Text("@$username", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                     }
+                                    Text(last, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    DetailedPresenceStatus(
+                                        status = finalStatus,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
                                 }
                                 Box {
                                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Menu") }
@@ -346,7 +353,7 @@ fun FriendsScreen(
                     }
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
                     items(friends, key = { it.id }) { friend ->
                         val isP2pConnected = connectedPeerIds.contains(friend.id)
                         var menuOpen by remember(friend.id) { mutableStateOf(false) }
@@ -356,19 +363,24 @@ fun FriendsScreen(
                                 val statusState = friend.resolveOnlineState(isRelayConnected = true)
                                 val finalStatus = if (isP2pConnected && statusState == OnlineStatusState.OFFLINE) OnlineStatusState.ONLINE_FOREGROUND else statusState
 
-                                UserAvatar(name = friend.fullName, photoBase64 = friend.photoBase64, size = 46.dp, onlineStatus = finalStatus)
+                                val displayName = friend.fullName.ifBlank { friend.username.ifBlank { friend.id.take(10) } }
+                                val username = friend.username.trim().removePrefix("@")
+                                UserAvatar(name = displayName, photoBase64 = friend.photoBase64, size = 46.dp, onlineStatus = finalStatus)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(friend.fullName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                    val sameUsernameCount = friends.count { it.username.equals(friend.username, true) }
-                                    val displayName = if (sameUsernameCount > 1) "@${friend.username} (#${friend.id.take(6)})" else "@${friend.username}"
-                                    Text(displayName, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                                    Text(friend.statusMessage, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                        AuroraStatusDot(status = finalStatus)
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(finalStatus.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(displayName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                    if (username.isNotBlank()) {
+                                        val sameUsernameCount = friends.count { it.username.trim().removePrefix("@").equals(username, true) }
+                                        val usernameLabel = if (sameUsernameCount > 1) "@$username (#${friend.id.take(6)})" else "@$username"
+                                        Text(usernameLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                     }
+                                    if (friend.statusMessage.isNotBlank()) {
+                                        Text(friend.statusMessage, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    }
+                                    DetailedPresenceStatus(
+                                        status = finalStatus,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
                                 }
                                 Box {
                                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Menu") }
@@ -392,3 +404,5 @@ fun FriendsScreen(
         }
     }
 }
+
+

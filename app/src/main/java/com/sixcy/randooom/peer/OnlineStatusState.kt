@@ -23,8 +23,8 @@ enum class OnlineStatusState(
     ONLINE_FOREGROUND(
         colorHex = "#4CAF50",
         color = Color(0xFF4CAF50),
-        label = "Online di aplikasi",
-        description = "Online di aplikasi"
+        label = "Online",
+        description = "Online"
     );
 
     companion object {

@@ -30,6 +30,7 @@ fun ChatGroupsScreen(
     currentUserId: String = "",
     onCreateGroup: (String, List<String>, (Boolean, String?) -> Unit) -> Unit,
     onInviteToGroup: (String, List<String>, (Boolean, String?) -> Unit) -> Unit = { _, _, cb -> cb(false, "Tidak tersedia") },
+    onOpenRandomChat: () -> Unit = {},
     onOpenGroup: (String) -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -63,6 +64,15 @@ fun ChatGroupsScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            AuroraCard(modifier = Modifier.fillMaxWidth().clickable { onOpenRandomChat() }) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Random Group Chat", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Matchmaking Acak Grup, Ketuk untuk cari grup", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             if (groups.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -72,7 +82,7 @@ fun ChatGroupsScreen(
                 ) {
                     Text(
                         text = "Belum ada grup. Tekan 'Buat Grup' untuk memulai.",
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 13.sp
                     )
                 }
@@ -263,8 +273,7 @@ private fun CreateGroupDialog(
                                         text = "Teman • ${finalStatus.label}",
                                         fontSize = 11.sp,
                                         color = finalStatus.color
-                                    )
-                                }
+                                    )                            }
                             }
                         }
                     }

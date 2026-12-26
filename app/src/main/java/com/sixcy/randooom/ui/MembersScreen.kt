@@ -93,14 +93,9 @@ fun MembersScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = selected.fullName,
+                        text = selected.fullName.ifBlank { "Pengguna" },
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "@${selected.username}",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
@@ -117,15 +112,7 @@ fun MembersScreen(
                     } else {
                         statusState
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AuroraStatusDot(status = finalStatus)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = finalStatus.label,
-                            fontSize = 12.sp,
-                            color = finalStatus.color
-                        )
-                    }
+                    DetailedPresenceStatus(status = finalStatus)
                     if (selected.isFriend) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -185,12 +172,12 @@ fun MembersScreen(
                     ) {
                         Column {
                             Text(
-                                text = "Username Anda",
+                                text = "Nama Akun",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
                             )
                             Text(
-                                text = "@${currentUser.username}",
+                                text = currentUser.fullName.ifBlank { currentUser.username.ifBlank { "Pengguna" } },
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -221,7 +208,7 @@ fun MembersScreen(
         Spacer(modifier = Modifier.height(4.dp))
 
         Text(
-            text = "Randooom Users",
+            text = "Pengguna Randooom 2.0",
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface
@@ -279,26 +266,20 @@ fun MembersScreen(
                                 statusState
                             }
                             UserAvatar(
-                                name = peer.fullName,
+                                name = peer.fullName.ifBlank { peer.username.ifBlank { peer.id.take(10) } },
                                 photoBase64 = peer.photoBase64,
                                 size = 46.dp,
-                                onlineStatus = finalStatus
+                                onlineStatus = finalStatus,
                             )
 
                             Spacer(modifier = Modifier.width(12.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = peer.fullName,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp
-                                )
-                                val sameUsernameCount = peers.count { it.username.equals(peer.username, true) }
-                                val displayName = if (sameUsernameCount > 1) "@${peer.username} (#${peer.id.take(6)})" else "@${peer.username}"
+                                val displayName = peer.fullName.ifBlank { peer.username.ifBlank { "Pengguna" } }
                                 Text(
                                     text = displayName,
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp
                                 )
                                 Text(
                                     text = "\"${peer.statusMessage}\"",
@@ -306,19 +287,10 @@ fun MembersScreen(
                                     fontStyle = FontStyle.Italic,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
+                                DetailedPresenceStatus(
+                                    status = finalStatus,
                                     modifier = Modifier.padding(top = 2.dp)
-                                ) {
-                                    AuroraStatusDot(status = finalStatus)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (peer.isFriend) "Teman • ${finalStatus.label}" else finalStatus.label,
-                                        fontSize = 11.sp,
-                                        color = if (peer.isFriend) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                )
                             }
 
                             if (peer.isFriend) {
@@ -337,4 +309,5 @@ fun MembersScreen(
         }
     }
 }
+
 

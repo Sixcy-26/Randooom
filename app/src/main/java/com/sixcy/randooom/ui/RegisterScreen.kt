@@ -1,166 +1,188 @@
 package com.sixcy.randooom.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AlternateEmail
-import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sixcy.randooom.R
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RegisterScreen(
-    onValidateUsername: (String) -> Boolean,
-    onRegisterSuccess: (fullName: String, username: String) -> Unit
+    isLoading: Boolean,
+    errorMessage: String,
+    onClearError: () -> Unit,
+    onRegisterEmail: (name: String, email: String, password: String) -> Unit,
+    onGoogleSignIn: () -> Unit,
+    onBackToLogin: () -> Unit,
 ) {
-    var fullNameInput by remember { mutableStateOf("") }
-    var usernameInput by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var email by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var confirmPassword by rememberSaveable { mutableStateOf("") }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var showConfirm by rememberSaveable { mutableStateOf(false) }
+    var localError by rememberSaveable { mutableStateOf("") }
 
-    Scaffold(
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Image(
-                        painter = painterResource(id = R.drawable.app_header),
-                        contentDescription = "Randooom - Random Group Chat",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.height(42.dp)
-                    )
-                },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = AuroraColors.Glass,
-                    titleContentColor = AuroraColors.Ink
-                )
-            )
-        }
-    ) { padding ->
+    val shownError = errorMessage.ifBlank { localError }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(
-                imageVector = Icons.Default.Group,
-                contentDescription = null,
-                modifier = Modifier.size(72.dp),
-                tint = MaterialTheme.colorScheme.primary
+            Image(
+                painter = painterResource(id = R.drawable.app_logo),
+                contentDescription = "Logo Randooom 2.0",
+                modifier = Modifier.size(88.dp)
             )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
+            Spacer(Modifier.height(14.dp))
+            Text("Buat Akun", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = AuroraColors.Ink)
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = "Pendaftaran Pengguna",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                "Daftar untuk mulai pakai Randooom 2.0.",
+                fontSize = 14.sp,
+                color = AuroraColors.Muted,
+                textAlign = TextAlign.Center
             )
+            Spacer(Modifier.height(24.dp))
 
-            Spacer(modifier = Modifier.height(8.dp))
+            AuroraCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it; localError = ""; onClearError() },
+                        label = { Text("Nama tampilan") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it; localError = ""; onClearError() },
+                        label = { Text("Email") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it; localError = ""; onClearError() },
+                        label = { Text("Kata sandi") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
+                            }
+                        },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it; localError = ""; onClearError() },
+                        label = { Text("Konfirmasi kata sandi") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { showConfirm = !showConfirm }) {
+                                Icon(if (showConfirm) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
+                            }
+                        },
+                        visualTransformation = if (showConfirm) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
 
-            Text(
-                text = "Username adalah ID unik permanen Anda. Setelah mendaftar, Anda langsung masuk ke Randooom.",
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+                    if (shownError.isNotBlank()) {
+                        Text(shownError, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    }
 
-            Spacer(modifier = Modifier.height(28.dp))
+                    Button(
+                        onClick = {
+                            val n = name.trim(); val e = email.trim(); val p = password; val c = confirmPassword
+                            when {
+                                n.isBlank() -> localError = "Nama tampilan wajib diisi."
+                                e.isBlank() -> localError = "Email wajib diisi."
+                                !android.util.Patterns.EMAIL_ADDRESS.matcher(e).matches() -> localError = "Format email tidak valid."
+                                p.length < 6 -> localError = "Kata sandi minimal 6 karakter."
+                                p != c -> localError = "Konfirmasi kata sandi tidak sama."
+                                else -> { localError = ""; onRegisterEmail(n, e, p) }
+                            }
+                        },
+                        enabled = !isLoading,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Memproses...")
+                        } else {
+                            Text("Daftar", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
 
-            // Nama Lengkap Input
-            OutlinedTextField(
-                value = fullNameInput,
-                onValueChange = {
-                    fullNameInput = it
-                    if (errorMessage.isNotEmpty()) errorMessage = ""
-                },
-                label = { Text("Nama Lengkap") },
-                leadingIcon = {
-                    Icon(imageVector = Icons.Default.Person, contentDescription = null)
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
-            )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(modifier = Modifier.weight(1f))
+                        Text("  atau  ", color = AuroraColors.Muted, fontSize = 12.sp)
+                        HorizontalDivider(modifier = Modifier.weight(1f))
+                    }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Username (User ID) Input
-            OutlinedTextField(
-                value = usernameInput,
-                onValueChange = {
-                    usernameInput = it.lowercase().replace(Regex("[^a-z0-9_]"), "")
-                    if (errorMessage.isNotEmpty()) errorMessage = ""
-                },
-                label = { Text("Username (ID Unik)") },
-                placeholder = { Text("contoh: alex_12") },
-                leadingIcon = {
-                    Icon(imageVector = Icons.Default.AlternateEmail, contentDescription = null)
-                },
-                supportingText = {
-                    Text("ID permanen, tidak dapat diubah & tidak boleh sama")
-                },
-                singleLine = true,
-                isError = errorMessage.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
-            )
-
-            if (errorMessage.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = errorMessage,
-                    color = MaterialTheme.colorScheme.error,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    OutlinedButton(
+                        onClick = { localError = ""; onGoogleSignIn() },
+                        enabled = !isLoading,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, AuroraColors.Line)
+                    ) {
+                        Text("Lanjutkan dengan Google", fontWeight = FontWeight.Medium, color = AuroraColors.Ink)
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Button(
-                onClick = {
-                    val cleanFullName = fullNameInput.trim()
-                    val cleanUsername = usernameInput.trim().lowercase()
-
-                    if (cleanFullName.isEmpty()) {
-                        errorMessage = "Nama lengkap wajib diisi"
-                    } else if (cleanUsername.isEmpty()) {
-                        errorMessage = "Username (ID Unik) wajib diisi"
-                    } else if (cleanUsername.length < 3) {
-                        errorMessage = "Username minimal 3 karakter"
-                    } else if (onValidateUsername(cleanUsername) == false) {
-                        errorMessage = "Username '@$cleanUsername' sudah digunakan. Silakan gunakan username lain."
-                    } else {
-                        onRegisterSuccess(cleanFullName, cleanUsername)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(
-                    text = "Daftar & Masuk Randooom",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+            Spacer(Modifier.height(18.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sudah punya akun? ", color = AuroraColors.Muted, fontSize = 14.sp)
+                TextButton(onClick = { localError = ""; onClearError(); onBackToLogin() }, enabled = !isLoading) {
+                    Text("Masuk", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }

@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.ui
+package com.sixcy.randooom.ui
 
 import android.Manifest
 import android.content.ContentValues
@@ -36,14 +36,17 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoCamera
 import com.sixcy.randooom.peer.ProfilePhotoHelper
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.launch
 import java.io.File
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,6 +68,57 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@Composable
+private fun OutgoingMediaStatusOverlay(
+    state: String?,
+    error: String?,
+    onRetry: () -> Unit
+) {
+    if (state.isNullOrBlank()) return
+    when (state) {
+        "UPLOADING", "SENDING_EVENT" -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Surface(shape = RoundedCornerShape(12.dp), color = Color.Black.copy(alpha = 0.45f)) {
+                    Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state == "UPLOADING") "Mengunggah..." else "Mengirim...", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        "SENT" -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xCC1B5E20), modifier = Modifier.padding(6.dp)) {
+                    Text("Terkirim", color = Color.White, fontSize = 9.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                }
+            }
+        }
+        "FAILED_UPLOAD", "FAILED_SEND" -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(onClick = onRetry),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(10.dp)) {
+                    Text("⚠", color = Color(0xFFFFCDD2), fontSize = 20.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (state == "FAILED_UPLOAD") "Gagal upload • Ketuk untuk kirim ulang" else "Gagal kirim • Ketuk untuk kirim ulang",
+                        color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold
+                    )
+                    if (!error.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(error.take(60), color = Color.White.copy(alpha = 0.85f), fontSize = 9.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PrivateChatScreen(
@@ -73,7 +127,9 @@ fun PrivateChatScreen(
     messages: List<PeerMessage>,
     isTyping: Boolean,
     isDirectP2pConnected: Boolean = false,
+    isBlocked: Boolean = false,
     onBack: () -> Unit,
+    onOpenProfile: (String) -> Unit = {},
     onSendMessage: (String, String?, String?, String?) -> Unit,
     onSendPing: () -> Unit,
     onSendReaction: (String, String) -> Unit = { _, _ -> },
@@ -81,8 +137,10 @@ fun PrivateChatScreen(
     onMarkAsRead: () -> Unit,
     onStartCall: (Boolean) -> Unit = {},
     onSendAttachment: (String, String) -> Unit = { _, _ -> },
+    onRetryMedia: (String) -> Unit = {},
     onClearChat: () -> Unit = {},
-    onBlockUser: () -> Unit = {}
+    onBlockUser: () -> Unit = {},
+    onUnblockUser: () -> Unit = {}
 ) {
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -107,26 +165,32 @@ fun PrivateChatScreen(
         }
     }
 
+    val scope = rememberCoroutineScope()
+    var isPreparingMedia by remember { mutableStateOf(false) }
+
     val takePhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingPhotoUri
+        pendingPhotoUri = null
         if (success && uri != null) {
-            try {
-                val input = context.contentResolver.openInputStream(uri)
-                val bytes = input?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    if (bitmap != null) {
-                        val out = ByteArrayOutputStream()
-                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
-                        val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                        onSendAttachment("image", "data:image/jpeg;base64,$base64")
+            isPreparingMedia = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val prepared = ChatMediaPreparer.prepareImageFromUri(context, uri)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        onSendAttachment("image", prepared.dataUri)
+                    }
+                }.onFailure { e ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, e.message ?: "Gagal memproses foto", Toast.LENGTH_SHORT).show()
                     }
                 }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Gagal memproses foto: ${e.message}", Toast.LENGTH_SHORT).show()
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { isPreparingMedia = false }
             }
+        } else if (uri != null) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
         }
     }
 
@@ -134,17 +198,24 @@ fun PrivateChatScreen(
         contract = ActivityResultContracts.CaptureVideo()
     ) { success ->
         val uri = pendingVideoUri
+        pendingVideoUri = null
         if (success && uri != null) {
-            try {
-                val input = context.contentResolver.openInputStream(uri)
-                val bytes = input?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    onSendAttachment("video", "data:video/mp4;base64,$base64")
+            isPreparingMedia = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val prepared = ChatMediaPreparer.prepareVideoFromUri(context, uri)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        onSendAttachment("video", prepared.uriString)
+                    }
+                }.onFailure { e ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, e.message ?: "Gagal memproses video", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Gagal mengirim video: ${e.message}", Toast.LENGTH_SHORT).show()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { isPreparingMedia = false }
             }
+        } else if (uri != null) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
         }
     }
 
@@ -152,34 +223,33 @@ fun PrivateChatScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val type = context.contentResolver.getType(uri) ?: ""
-                if (type.startsWith("image/")) {
-                    val input = context.contentResolver.openInputStream(uri)
-                    val bytes = input?.use { it.readBytes() }
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        if (bitmap != null) {
-                            val out = ByteArrayOutputStream()
-                            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
-                            val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                            onSendAttachment("image", "data:image/jpeg;base64,$base64")
-                        } else {
-                            Toast.makeText(context, "Bukan foto.", Toast.LENGTH_SHORT).show()
+            isPreparingMedia = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val type = context.contentResolver.getType(uri) ?: ""
+                    when {
+                        type.startsWith("image/") -> {
+                            val prepared = ChatMediaPreparer.prepareImageFromUri(context, uri)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                onSendAttachment("image", prepared.dataUri)
+                            }
+                        }
+                        type.startsWith("video/") -> {
+                            val prepared = ChatMediaPreparer.prepareVideoFromUri(context, uri)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                onSendAttachment("video", prepared.uriString)
+                            }
+                        }
+                        else -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            Toast.makeText(context, "Pilih foto atau video.", Toast.LENGTH_SHORT).show()
                         }
                     }
-                } else if (type.startsWith("video/")) {
-                    val input = context.contentResolver.openInputStream(uri)
-                    val bytes = input?.use { it.readBytes() }
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                        onSendAttachment("video", "data:video/mp4;base64,$base64")
+                }.onFailure { e ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, e.message ?: "Gagal membuka media", Toast.LENGTH_SHORT).show()
                     }
-                } else {
-                    Toast.makeText(context, "Pilih foto atau video.", Toast.LENGTH_SHORT).show()
                 }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Gagal membuka media: ${e.message}", Toast.LENGTH_SHORT).show()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { isPreparingMedia = false }
             }
         }
     }
@@ -216,7 +286,6 @@ fun PrivateChatScreen(
             launchCamera(pendingCameraIsVideo)
         }
     }
-
     fun saveImageMessage(msg: PeerMessage) {
         try {
             if (!msg.content.startsWith("data:image")) {
@@ -279,12 +348,21 @@ fun PrivateChatScreen(
     if (showBlockDialog) {
         AlertDialog(
             onDismissRequest = { showBlockDialog = false },
-            title = { Text("Blokir Teman", fontWeight = FontWeight.Bold) },
-            text = { Text("Blokir ${friend.fullName}? Dia akan hilang dari daftar teman dan tidak bisa mengirim pesan ke Anda.") },
+            title = { Text(if (isBlocked) "Buka Blokir Pengguna" else "Blokir Pengguna", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (isBlocked) "Buka blokir ${friend.fullName}? Anda akan bisa menerima pesan/panggilan lagi dari pengguna ini."
+                    else "Blokir ${friend.fullName}? Pengguna ini akan diblokir dan tidak bisa mengganggu Anda."
+                )
+            },
             confirmButton = {
-                Button(onClick = { showBlockDialog = false; onBlockUser() }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
-                    Text("Blokir")
-                }
+                Button(
+                    onClick = {
+                        showBlockDialog = false
+                        if (isBlocked) onUnblockUser() else onBlockUser()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text(if (isBlocked) "Buka Blokir" else "Blokir") }
             },
             dismissButton = { TextButton(onClick = { showBlockDialog = false }) { Text("Batal") } }
         )
@@ -320,34 +398,32 @@ fun PrivateChatScreen(
                         } else {
                             statusState
                         }
-                        UserAvatar(
-                            name = friend.fullName,
-                            photoBase64 = friend.photoBase64,
-                            size = 36.dp,
-                            fontSize = 14.sp,
-                            onlineStatus = finalStatus
-                        )
+                        Box(modifier = Modifier.clickable { onOpenProfile(friend.id) }) {
+                            UserAvatar(
+                                name = friend.fullName,
+                                photoBase64 = friend.photoBase64,
+                                size = 36.dp,
+                                fontSize = 14.sp,
+                                onlineStatus = finalStatus
+                            )
+                        }
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
+                        Column(modifier = Modifier.clickable { onOpenProfile(friend.id) }) {
                             Text(
-                                text = friend.name,
+                                text = friend.fullName,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                                 color = AuroraColors.HeaderInk
                             )
-                            val subtitleText = when {
-                                isTyping -> "Sedang mengetik..."
-                                else -> "${finalStatus.label} • \"${friend.statusMessage}\""
+                            if (isTyping) {
+                                Text(
+                                    text = "Sedang mengetik...",
+                                    fontSize = 10.sp,
+                                    color = Color(0xFFFF9800)
+                                )
+                            } else {
+                                Text(text = finalStatus.label, fontSize = 10.sp, lineHeight = 12.sp, color = finalStatus.color)
                             }
-                            val subtitleColor = when {
-                                isTyping -> Color(0xFFFF9800)
-                                else -> finalStatus.color
-                            }
-                            Text(
-                                text = subtitleText,
-                                fontSize = 10.sp,
-                                color = subtitleColor
-                            )
                         }
                     }
                 },
@@ -361,42 +437,18 @@ fun PrivateChatScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { onStartCall(false) }) {
-                        Icon(
-                            imageVector = Icons.Default.Call,
-                            contentDescription = "Telepon",
-                            tint = AuroraColors.Cyan
-                        )
-                    }
-                    IconButton(onClick = { onStartCall(true) }) {
-                        Icon(
-                            imageVector = Icons.Default.Videocam,
-                            contentDescription = "Video Call",
-                            tint = AuroraColors.Cyan
-                        )
-                    }
-                    // BBM Ping! Button
-                    IconButton(onClick = onSendPing) {
-                        Icon(
-                            imageVector = Icons.Default.FlashOn,
-                            contentDescription = "Kirim Ping!",
-                            tint = Color(0xFFFFC107)
-                        )
-                    }
-                    // Clear Chat
-                    IconButton(onClick = { showBlockDialog = true }) {
-                        Icon(
-                            imageVector = Icons.Default.Block,
-                            contentDescription = "Blokir",
-                            tint = AuroraColors.Coral
-                        )
-                    }
-                    IconButton(onClick = { showClearDialog = true }) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteSweep,
-                            contentDescription = "Bersihkan Chat",
-                            tint = AuroraColors.HeaderInk
-                        )
+                    var showMenu by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(imageVector = Icons.Default.MoreVert, contentDescription = "Opsi chat", tint = AuroraColors.HeaderInk)
+                        }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(text = { Text("Panggilan Suara") }, leadingIcon = { Icon(Icons.Default.Call, contentDescription = null) }, onClick = { showMenu = false; onStartCall(false) })
+                            DropdownMenuItem(text = { Text("Panggilan Video") }, leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null) }, onClick = { showMenu = false; onStartCall(true) })
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text(if (isBlocked) "Buka Blokir Pengguna" else "Blokir Pengguna", color = MaterialTheme.colorScheme.error) }, leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error) }, onClick = { showMenu = false; showBlockDialog = true })
+                            DropdownMenuItem(text = { Text("Hapus Chat", color = MaterialTheme.colorScheme.error) }, leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error) }, onClick = { showMenu = false; showClearDialog = true })
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -477,26 +529,37 @@ fun PrivateChatScreen(
                                     }.getOrNull()
                                 }
                                 val bitmap = remember(msg.id) { bytes?.let { ProfilePhotoHelper.decodeSampledBitmap(it, 400) } }
+                                val isFailedOutgoing = isMe && (msg.outgoingMediaState == "FAILED_UPLOAD" || msg.outgoingMediaState == "FAILED_SEND")
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                                     modifier = Modifier
                                         .widthIn(max = 260.dp)
-                                        .clickable { fullScreenImageBase64 = msg.content }
+                                        .clickable {
+                                            if (isFailedOutgoing) onRetryMedia(msg.id) else fullScreenImageBase64 = msg.content
+                                        }
                                 ) {
                                     Column(modifier = Modifier.padding(6.dp)) {
-                                        if (bitmap != null) {
-                                            Image(
-                                                bitmap = bitmap.asImageBitmap(),
-                                                contentDescription = "Gambar",
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(max = 260.dp)
-                                                    .clip(RoundedCornerShape(10.dp)),
-                                                contentScale = ContentScale.Crop
-                                            )
-                                        } else {
-                                            Text("ðŸ–¼ï¸ Gambar", fontSize = 13.sp)
+                                        Box(modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(10.dp))) {
+                                            if (bitmap != null) {
+                                                Image(
+                                                    bitmap = bitmap.asImageBitmap(),
+                                                    contentDescription = "Gambar",
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 260.dp),
+                                                    contentScale = ContentScale.Crop
+                                                )
+                                            } else {
+                                                Text("Gambar", fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                                            }
+                                            if (isMe) {
+                                                OutgoingMediaStatusOverlay(
+                                                    state = msg.outgoingMediaState,
+                                                    error = msg.mediaError,
+                                                    onRetry = { onRetryMedia(msg.id) }
+                                                )
+                                            }
                                         }
                                         Text(
                                             text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
@@ -507,6 +570,17 @@ fun PrivateChatScreen(
                                     }
                                 }
                             } else if (msg.type == "video") {
+                                val mediaState = remember(msg.id, msg.content) { com.sixcy.randooom.peer.MediaStorageHelper.getState(context, msg.id, "video") }
+                                LaunchedEffect(msg.id, msg.content) {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        com.sixcy.randooom.peer.MediaStorageHelper.ensureLocalMediaFile(context, msg.id, "video", msg.content)
+                                    }
+                                }
+                                val localFile = remember(msg.id, msg.content, mediaState.status) { com.sixcy.randooom.peer.MediaStorageHelper.getLocalFile(context, msg.id, "video", msg.content) }
+                                val thumbBitmap = remember(localFile?.absolutePath, mediaState.thumbPath) {
+                                    val tp = mediaState.thumbPath ?: com.sixcy.randooom.peer.MediaStorageHelper.getState(context, msg.id, "video").thumbPath
+                                    tp?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -515,26 +589,53 @@ fun PrivateChatScreen(
                                         .combinedClickable(
                                             onClick = {
                                                 runCatching {
-                                                    val localUri = com.sixcy.randooom.peer.MediaStorageHelper.getOrSaveLocalMediaUri(context, msg.id, "video", msg.content)
-                                                    if (localUri != null) {
-                                                        playingVideoUri = localUri
+                                                    val file = com.sixcy.randooom.peer.MediaStorageHelper.ensureLocalMediaFile(context, msg.id, "video", msg.content)
+                                                    if (file != null && file.exists() && file.length() > 0) {
+                                                        playingVideoUri = Uri.fromFile(file)
                                                     } else {
-                                                        Toast.makeText(context, "Tidak dapat memutar video.", Toast.LENGTH_SHORT).show()
+                                                        Toast.makeText(context, "Video belum siap. Coba lagi.", Toast.LENGTH_SHORT).show()
                                                     }
                                                 }.onFailure {
-                                                    Toast.makeText(context, "Tidak dapat memutar video.", Toast.LENGTH_SHORT).show()
+                                                    Toast.makeText(context, "Gagal membuka video.", Toast.LENGTH_SHORT).show()
                                                 }
                                             },
                                             onLongClick = { selectedMessage = msg }
                                         )
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text("🎥 Video (ketuk untuk buka)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Column(modifier = Modifier.padding(6.dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(170.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.Black),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (thumbBitmap != null) {
+                                                Image(bitmap = thumbBitmap.asImageBitmap(), contentDescription = "Thumbnail video", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                            }
+                                            Surface(shape = RoundedCornerShape(24.dp), color = Color.Black.copy(alpha = 0.45f)) {
+                                                Icon(Icons.Default.PlayArrow, contentDescription = "Putar video", tint = Color.White, modifier = Modifier.padding(10.dp).size(28.dp))
+                                            }
+                                            val dur = mediaState.durationMs.takeIf { it > 0L } ?: com.sixcy.randooom.peer.MediaStorageHelper.getState(context, msg.id, "video").durationMs
+                                            val label = when {
+                                                localFile == null || (localFile != null && !localFile.exists()) -> "Mengunduh..."
+                                                dur > 0L -> com.sixcy.randooom.peer.MediaStorageHelper.formatDuration(dur)
+                                                else -> "Video"
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color.Black.copy(alpha = 0.55f),
+                                                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                            ) {
+                                                Text(label, color = Color.White, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                            }
+                                        }
                                         Text(
                                             text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp)),
                                             fontSize = 10.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.align(Alignment.End).padding(top = 4.dp)
+                                            modifier = Modifier.align(Alignment.End).padding(top = 4.dp, end = 2.dp)
                                         )
                                     }
                                 }
@@ -552,7 +653,7 @@ fun PrivateChatScreen(
                                     modifier = Modifier.padding(top = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    msg.reactions.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
+                                    msg.reactions.values.map { ReactionEmojiResolver.resolve(it) }.groupingBy { it }.eachCount().forEach { (emoji, count) ->
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
                                             color = MaterialTheme.colorScheme.surfaceVariant
@@ -629,7 +730,7 @@ fun PrivateChatScreen(
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("ðŸ‘", "â¤ï¸", "ðŸ˜‚", "ðŸ”¥", "ðŸ˜®").forEach { emoji ->
+                                listOf("👍", "❤️", "😂", "🔥", "😢").forEach { emoji ->
                                     TextButton(onClick = {
                                         onSendReaction(actionMsg.id, emoji)
                                         selectedMessage = null
@@ -727,11 +828,27 @@ fun PrivateChatScreen(
                         .padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    var lastPingAt by remember { mutableStateOf(0L) }
                     IconButton(onClick = { showMediaPicker = true }) {
                         Icon(
                             imageVector = Icons.Default.CameraAlt,
-                            contentDescription = "Lampiran",
+                            contentDescription = "Buka Kamera",
                             tint = AuroraColors.FooterInk
+                        )
+                    }
+                    IconButton(onClick = {
+                        val now = System.currentTimeMillis()
+                        if (now - lastPingAt < 3000L) {
+                            Toast.makeText(context, "Tunggu sebentar sebelum kirim ping lagi", Toast.LENGTH_SHORT).show()
+                        } else {
+                            lastPingAt = now
+                            onSendPing()
+                        }
+                    }) {
+                        Icon(
+                            imageVector = Icons.Default.FlashOn,
+                            contentDescription = "Kirim Ping",
+                            tint = Color(0xFFFFC107)
                         )
                     }
 

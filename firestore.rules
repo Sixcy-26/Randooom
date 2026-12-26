@@ -1,0 +1,53 @@
+﻿rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isValidEncryptedNsec(enc) {
+      return enc is map
+        && enc.keys().hasAll(['version', 'kdf', 'iterations', 'salt', 'iv', 'ciphertext'])
+        && enc.keys().hasOnly(['version', 'kdf', 'iterations', 'salt', 'iv', 'ciphertext'])
+        && enc.version is int
+        && enc.version == 1
+        && enc.kdf is string
+        && enc.kdf == 'PBKDF2WithHmacSHA256'
+        && enc.iterations is int
+        && enc.iterations >= 100000
+        && enc.iterations <= 1000000
+        && enc.salt is string
+        && enc.iv is string
+        && enc.ciphertext is string;
+    }
+
+    function isValidBackup(data) {
+      return data.keys().hasAll(['npub', 'encryptedNsec', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['npub', 'encryptedNsec', 'createdAt', 'updatedAt'])
+        && data.npub is string
+        && data.npub.matches('^npub1[02-9ac-hj-np-z]+$')
+        && isValidEncryptedNsec(data.encryptedNsec)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && isValidBackup(request.resource.data);
+
+      allow update: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.npub == resource.data.npub
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && isValidBackup(request.resource.data);
+
+      allow delete: if false;
+    }
+  }
+}

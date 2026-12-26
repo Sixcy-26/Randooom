@@ -1,6 +1,7 @@
 package com.sixcy.randooom.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -386,6 +387,47 @@ fun AuroraStatusDot(status: OnlineStatusState, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun StackedPresenceIndicator(
+    status: OnlineStatusState,
+    modifier: Modifier = Modifier,
+    showLabels: Boolean = false,
+    compact: Boolean = true
+) {
+    val dotSize = if (compact) 8.dp else 10.dp
+    val borderColor = AuroraColors.Bg0
+    Row(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Status: " + status.label
+        },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(dotSize)
+                .clip(CircleShape)
+                .background(status.color)
+                .border(BorderStroke(1.dp, borderColor), CircleShape)
+        )
+        if (showLabels) {
+            Text(status.label, fontSize = 8.sp, color = AuroraColors.Muted, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+fun DetailedPresenceStatus(
+    status: OnlineStatusState,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        AuroraStatusDot(status = status)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(text = status.label, fontSize = 12.sp, color = status.color)
+    }
+}
+
+@Composable
 fun AuroraPill(
     text: String,
     modifier: Modifier = Modifier,
@@ -435,7 +477,11 @@ fun AuroraMessageBubble(
     text: String,
     modifier: Modifier = Modifier,
     time: String? = null,
-    msgStatus: String = "sent" // "sent", "delivered", "read"
+    msgStatus: String = "sent", // "sent", "delivered", "read"
+    mentionPubkeys: List<String> = emptyList(),
+    resolveName: (String) -> String = { it },
+    resolveUsername: (String) -> String = { "" },
+    onMentionClick: (String) -> Unit = {}
 ) {
     val palette = LocalThemePalette.current
     val shape = RoundedCornerShape(
@@ -455,12 +501,26 @@ fun AuroraMessageBubble(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Column {
-                Text(
-                    text = text,
-                    fontSize = 14.sp,
-                    color = if (isOutgoing) Color.White else palette.ink,
-                    fontWeight = FontWeight.Normal
-                )
+                if (mentionPubkeys.isNotEmpty() && text.contains("@")) {
+                    MentionText(
+                        text = text,
+                        mentions = mentionPubkeys,
+                        resolveName = resolveName,
+                        resolveUsername = resolveUsername,
+                        mentionColor = if (isOutgoing) Color.White else AuroraColors.Cyan,
+                        onMentionClick = onMentionClick,
+                        color = if (isOutgoing) Color.White else palette.ink,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                } else {
+                    Text(
+                        text = text,
+                        fontSize = 14.sp,
+                        color = if (isOutgoing) Color.White else palette.ink,
+                        fontWeight = FontWeight.Normal
+                    )
+                }
                 if (time != null) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Row(

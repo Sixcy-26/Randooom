@@ -57,8 +57,13 @@ fun ProfileScreen(
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                val displayName = currentUser?.fullName?.takeIf { it.isNotBlank() }
+                    ?: currentUser?.username?.takeIf { it.isNotBlank() }
+                    ?: "Pengguna Randooom"
+                val username = currentUser?.username?.trim()?.removePrefix("@").orEmpty()
+
                 UserAvatar(
-                    name = currentUser?.fullName ?: "User",
+                    name = displayName,
                     photoBase64 = currentUser?.photoBase64,
                     size = 96.dp,
                     fontSize = 34.sp,
@@ -68,10 +73,19 @@ fun ProfileScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
-                    text = currentUser?.fullName ?: "Pengguna Randooom",
+                    text = displayName,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
+
+                if (username.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "@$username",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -84,16 +98,7 @@ fun ProfileScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AuroraStatusDot(status = finalStatus)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = finalStatus.label,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = finalStatus.color
-                    )
-                }
+                DetailedPresenceStatus(status = finalStatus)
             }
         }
 
@@ -114,6 +119,9 @@ fun ProfileScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                val username = currentUser?.username?.trim()?.removePrefix("@").orEmpty()
+                ProfileInfoRow(label = "Nama", value = currentUser?.fullName?.takeIf { it.isNotBlank() } ?: "-")
+                ProfileInfoRow(label = "Username", value = if (username.isNotBlank()) "@$username" else "-")
                 ProfileInfoRow(label = "Jumlah Teman", value = friendCount.toString())
                 ProfileInfoRow(label = "Jumlah Grup", value = groupCount.toString())
             }

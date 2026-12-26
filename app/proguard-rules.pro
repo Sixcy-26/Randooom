@@ -18,3 +18,10 @@
 # Credentials
 -keep class androidx.credentials.** { *; }
 -dontwarn androidx.credentials.**
+
+# WorkManager / Room (keep DB impl for release/R8)
+-keep class androidx.work.impl.WorkDatabase { *; }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Database class *
+-dontwarn androidx.room.paging.**
