@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Kebijakan Privasi - Randooom 2.0</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --text: #1b2430;
+      --muted: #5b6777;
+      --line: #dbe3ee;
+      --accent: #0a7e8c;
+      --accent-soft: #e7f6f8;
+      --warn: #8a4b00;
+      --warn-bg: #fff8e8;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f141a;
+        --card: #151c24;
+        --text: #e8eef6;
+        --muted: #aab7c7;
+        --line: #2a3643;
+        --accent: #59c7d6;
+        --accent-soft: #112a2f;
+        --warn: #ffd28a;
+        --warn-bg: #2a2112;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.65;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 24px 16px 48px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: 0 1px 2px rgba(0,0,0,.04);
+    }
+    header { margin-bottom: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: .01em;
+      margin-bottom: 10px;
+    }
+    h1 { margin: 0 0 8px; font-size: 2rem; line-height: 1.2; }
+    h2 { margin: 28px 0 10px; font-size: 1.2rem; line-height: 1.3; }
+    p { margin: 10px 0; }
+    ul { margin: 10px 0 10px 20px; padding: 0; }
+    li { margin: 6px 0; }
+    .meta { color: var(--muted); margin: 0; }
+    .note {
+      background: var(--warn-bg);
+      border: 1px solid #ecdca8;
+      border-left: 4px solid #d89b2b;
+      padding: 12px 14px;
+      border-radius: 10px;
+      margin: 14px 0;
+    }
+    @media (prefers-color-scheme: dark) {
+      .note { border-color: #5a4520; border-left-color: #d89b2b; }
+    }
+    .muted { color: var(--muted); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: .95em;
+      background: rgba(127,127,127,.10);
+      padding: 1px 5px;
+      border-radius: 6px;
+      word-break: break-word;
+    }
+    a { color: var(--accent); }
+    footer {
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 14px;
+    }
+    @media (max-width: 640px) {
+      .card { padding: 18px; }
+      h1 { font-size: 1.7rem; }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <article class="card">
+      <header>
+        <div class="badge">Randooom 2.0</div>
+        <h1>Kebijakan Privasi</h1>
+        <p class="meta"><strong>Nama aplikasi:</strong> Randooom 2.0 (<code>com.sixcy.randooom2</code>)</p>
+        <p class="meta"><strong>Pengembang:</strong> Muhammad Andhika Widyatna (Sixcy)</p>
+        <p class="meta"><strong>Email kontak:</strong> <a href="mailto:yamashita.koike48@gmail.com">yamashita.koike48@gmail.com</a></p>
+        <p class="meta"><strong>Tanggal berlaku:</strong> 26 Desember 2026</p>
+      </header>
+
+      <p>Kebijakan Privasi ini menjelaskan bagaimana <strong>Randooom 2.0</strong> ("Aplikasi") mengumpulkan, menggunakan, menyimpan, dan membagikan informasi saat Anda menggunakan layanan kami. Dengan menggunakan Aplikasi, Anda menyetujui praktik yang dijelaskan dalam kebijakan ini.</p>
+
+      <div class="note">
+        <strong>Ringkasan penting:</strong> Randooom 2.0 menggunakan akun Firebase untuk masuk, tetapi pesan chat pribadi (DM) dan grup privat dirancang dengan enkripsi ujung-ke-ujung (E2EE). <strong>Randoom Chat Global</strong> adalah ruang publik, bukan ruang privat/E2EE. Pengembang <strong>tidak menyimpan PIN cadangan kunci</strong> Anda dan <strong>tidak dapat mendekripsi cadangan kunci Nostr</strong> yang dilindungi PIN.
+      </div>
+
+      <h2>1. Informasi yang Kami Kumpulkan dan Gunakan</h2>
+      <p>Kami mengumpulkan/memproses informasi berikut sesuai fitur yang Anda gunakan:</p>
+      <ul>
+        <li><strong>Informasi akun (Firebase Auth):</strong> saat Anda mendaftar/masuk dengan Email &amp; Kata Sandi atau Google Sign-In, kami memproses alamat email, nama tampilan (jika ada), foto profil (jika disediakan oleh Google), dan Firebase UID untuk autentikasi, pengelolaan sesi, dan keamanan akun.</li>
+        <li><strong>Identitas Nostr internal:</strong> Aplikasi membuat/mengelola identitas Nostr internal (mis. <code>npub</code>/<code>nsec</code>) di perangkat untuk fitur chat. <code>npub</code> (kunci publik) dapat dipakai untuk identitas/komunikasi di jaringan Nostr. <code>nsec</code> (kunci privat) disimpan secara lokal di perangkat Anda.</li>
+        <li><strong>Pengikatan akun (Firebase UID ↔ npub):</strong> Aplikasi mengirim bukti kepemilikan kunci Nostr (proof-of-possession) dan data akun terkait ke backend Cloudflare Worker (endpoint <code>/v1/auth/firebase-bind</code>) untuk mengikat Firebase UID dengan <code>npub</code> agar fitur backend (mis. notifikasi/presence/panggilan) dapat bekerja dengan aman.</li>
+        <li><strong>Cadangan kunci privat Nostr (PIN, zero-knowledge):</strong> jika Anda membuat PIN cadangan, Aplikasi mengenkripsi <code>nsec</code> di perangkat Anda (client-side) sebelum disimpan ke Cloud Firestore. Pengembang tidak menyimpan PIN Anda dan tidak dapat mendekripsi cadangan kunci tersebut tanpa PIN Anda.</li>
+        <li><strong>Cadangan chat/kunci ke Google Drive (opsional):</strong> jika Anda mengaktifkan Cadangan Chat, Aplikasi dapat menyimpan cadangan terenkripsi ke Google Drive <code>appDataFolder</code> (ruang data aplikasi). Cadangan dienkripsi di sisi klien. Kata sandi cadangan tidak disimpan sebagai plaintext oleh Aplikasi.</li>
+        <li><strong>Konten chat dan media:</strong> pesan teks, foto, video, audio/file (sesuai fitur), reaksi emoji, dan Ping "CUY!!" diproses untuk mengirimkan fitur komunikasi. <strong>DM dan grup privat</strong> dienkripsi ujung-ke-ujung (E2EE) di sisi klien. <strong>Randoom Chat Global</strong> bersifat publik/terbuka bagi peserta ruang global dan <em>tidak</em> diperlakukan sebagai chat privat E2EE.</li>
+        <li><strong>Panggilan suara/video:</strong> saat Anda melakukan panggilan, Aplikasi memproses metadata panggilan dan token akses panggilan melalui backend, serta media audio/video melalui layanan panggilan real-time (LiveKit) agar panggilan dapat tersambung.</li>
+        <li><strong>Token notifikasi:</strong> token Firebase Cloud Messaging (FCM) didaftarkan ke backend untuk mengirim notifikasi/wake-up terkait pesan atau panggilan.</li>
+        <li><strong>Data teknis lokal:</strong> pengaturan aplikasi, status sesi, cache/data lokal, dan data yang diperlukan agar aplikasi berfungsi normal disimpan di perangkat Anda.</li>
+      </ul>
+
+      <h2>2. Cara Kami Menggunakan Informasi</h2>
+      <ul>
+        <li>Menyediakan fitur masuk/daftar, pemulihan akun, dan pengelolaan sesi.</li>
+        <li>Menghubungkan akun Firebase dengan identitas Nostr internal untuk fitur aplikasi.</li>
+        <li>Mengirim dan menampilkan pesan, media, reaksi, status presence/typing, serta notifikasi.</li>
+        <li>Menyediakan panggilan suara/video dan pengelolaan undangan/penerimaan panggilan.</li>
+        <li>Menyediakan cadangan dan pemulihan kunci/chat yang terenkripsi sesuai pilihan Anda.</li>
+        <li>Menjaga keamanan, mencegah penyalahgunaan, dan memecahkan masalah teknis.</li>
+      </ul>
+
+      <h2>3. Izin Perangkat yang Digunakan</h2>
+      <p>Aplikasi dapat meminta izin berikut sesuai fitur yang Anda gunakan:</p>
+      <ul>
+        <li><strong>Kamera (<code>CAMERA</code>):</strong> untuk mengambil/mengirim foto/video atau panggilan video.</li>
+        <li><strong>Mikrofon (<code>RECORD_AUDIO</code>):</strong> untuk pesan suara/panggilan suara/video.</li>
+        <li><strong>Pengaturan audio (<code>MODIFY_AUDIO_SETTINGS</code>):</strong> untuk pengaturan rute/speaker saat panggilan.</li>
+        <li><strong>Notifikasi (<code>POST_NOTIFICATIONS</code>):</strong> untuk menampilkan notifikasi pesan/panggilan.</li>
+        <li><strong>Getar (<code>VIBRATE</code>):</strong> untuk getaran notifikasi/panggilan.</li>
+        <li><strong>Layanan foreground (<code>FOREGROUND_SERVICE</code>, <code>FOREGROUND_SERVICE_DATA_SYNC</code>, <code>FOREGROUND_SERVICE_MICROPHONE</code>, <code>FOREGROUND_SERVICE_CAMERA</code>, <code>FOREGROUND_SERVICE_PHONE_CALL</code>):</strong> menjaga fungsi penting seperti sinkronisasi/keep-alive dan panggilan tetap berjalan dengan aman.</li>
+        <li><strong>Telepon/koneksi panggilan (<code>READ_PHONE_STATE</code>, <code>MANAGE_OWN_CALLS</code>):</strong> untuk integrasi pengalaman panggilan pada perangkat.</li>
+        <li><strong>Bluetooth (<code>BLUETOOTH_CONNECT</code>):</strong> untuk koneksi audio perangkat Bluetooth saat panggilan (jika digunakan).</li>
+        <li><strong>Jaringan &amp; status jaringan (<code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>):</strong> untuk koneksi ke layanan backend, Firebase, LiveKit, dan relay Nostr.</li>
+        <li><strong>Mulai ulang/jaga proses (<code>RECEIVE_BOOT_COMPLETED</code>, <code>WAKE_LOCK</code>):</strong> untuk memulihkan fungsi notifikasi/panggilan yang diperlukan setelah perangkat menyala ulang atau saat tugas penting berjalan.</li>
+        <li><strong>Optimasi baterai (<code>REQUEST_IGNORE_BATTERY_OPTIMIZATIONS</code>):</strong> dapat diminta agar notifikasi/panggilan lebih andal (opsional, tergantung pilihan Anda).</li>
+        <li><strong>Pasang pembaruan APK (<code>REQUEST_INSTALL_PACKAGES</code>):</strong> hanya untuk proses pemasangan pembaruan yang Anda mulai (jika fitur pembaruan digunakan).</li>
+        <li><strong>Layar panggilan masuk (<code>USE_FULL_SCREEN_INTENT</code>):</strong> untuk menampilkan UI panggilan masuk secara penuh saat diperlukan.</li>
+      </ul>
+      <p class="muted">Catatan: akses foto/media biasanya dilakukan melalui pemilih sistem Android (system picker) sesuai fitur yang Anda gunakan.</p>
+
+      <h2>4. Layanan Pihak Ketiga</h2>
+      <p>Aplikasi menggunakan layanan pihak ketiga berikut untuk menjalankan fungsinya:</p>
+      <ul>
+        <li><strong>Google Firebase</strong> (Authentication, Cloud Firestore, Cloud Messaging/Firebase Cloud Messaging): autentikasi akun, penyimpanan cadangan kunci terenkripsi (PIN backup), dan pengiriman notifikasi.</li>
+        <li><strong>Google Sign-In / Google Play Services / Credential Manager</strong>: proses masuk dengan akun Google.</li>
+        <li><strong>Google Drive API (<code>appDataFolder</code>)</strong>: penyimpanan cadangan chat/kunci terenkripsi di ruang data aplikasi Google Drive milik Anda (jika Anda mengaktifkan fitur cadangan).</li>
+        <li><strong>Cloudflare Workers</strong>: backend untuk pengikatan akun Firebase↔Nostr, presence, matchmaking, manajemen sesi panggilan/room, registrasi token FCM, dan penerbitan token LiveKit.</li>
+        <li><strong>LiveKit</strong>: layanan panggilan suara/video real-time (media call).</li>
+        <li><strong>Relay Nostr</strong> (jaringan relay publik yang dikonfigurasi aplikasi, termasuk relay seperti <code>relay.damus.io</code>, <code>nos.lol</code>, <code>relay.primal.net</code>, <code>relay.snort.social</code>, <code>purplepag.es</code>): untuk mengirim/menerima event chat/presence/profil sesuai protokol Nostr.</li>
+      </ul>
+      <p>Pihak ketiga tersebut dapat memproses data sesuai kebijakan privasi dan ketentuan mereka masing-masing. Kami menyarankan Anda meninjau kebijakan privasi layanan terkait.</p>
+
+      <h2>5. Keamanan Data dan Enkripsi</h2>
+      <ul>
+        <li><strong>Enkripsi dalam transmisi:</strong> komunikasi dengan layanan backend dan layanan pihak ketiga dilakukan melalui koneksi aman (mis. HTTPS/WSS/TLS) sesuai dukungan layanan.</li>
+        <li><strong>E2EE untuk DM &amp; grup privat:</strong> konten pesan DM dan grup privat dienkripsi/didekripsi di sisi klien.</li>
+        <li><strong>Chat Global publik:</strong> Randoom Chat Global adalah ruang publik. Jangan kirim informasi sensitif/pribadi di ruang global.</li>
+        <li><strong>Cadangan terenkripsi:</strong> cadangan kunci berbasis PIN dan cadangan Google Drive dienkripsi di sisi klien. Pengembang tidak menyimpan PIN Anda dan tidak dapat mendekripsi cadangan kunci yang dilindungi PIN.</li>
+        <li><strong>Tidak menjual data:</strong> kami tidak menjual data pribadi Anda dan tidak membagikan data pribadi Anda untuk iklan bertarget.</li>
+      </ul>
+      <p class="muted">Tidak ada metode transmisi atau penyimpanan elektronik yang 100% aman. Kami berupaya menerapkan langkah-langkah yang wajar untuk melindungi data Anda.</p>
+
+      <h2>6. Penyimpanan, Penghapusan Data, dan Hak Anda</h2>
+      <ul>
+        <li><strong>Data lokal di perangkat:</strong> Anda dapat menghapus data lokal dengan logout, menghapus data aplikasi Android, atau mencopot pemasangan Aplikasi.</li>
+        <li><strong>Cadangan &amp; kunci:</strong> cadangan kunci terenkripsi (Firestore) dan/atau cadangan Google Drive (jika diaktifkan) terkait dengan akun/fitur yang Anda gunakan. Anda dapat mengelola cadangan dari dalam aplikasi (jika tersedia) atau menghapus data aplikasi sesuai kebutuhan.</li>
+        <li><strong>Pencabutan akses Google:</strong> Anda dapat mencabut akses Google Sign-In/Google Drive melalui pengaturan akun Google Anda.</li>
+        <li><strong>Permintaan hapus akun/data:</strong> Anda dapat meminta penghapusan akun/data terkait dengan mengirim email ke <a href="mailto:yamashita.koike48@gmail.com">yamashita.koike48@gmail.com</a> dengan subjek <strong>"Permintaan Hapus Data Randooom 2.0"</strong>. Sertakan informasi yang cukup untuk verifikasi (mis. alamat email akun, Firebase UID jika diketahui, dan/atau npub). Kami akan memproses permintaan yang valid sesuai kewajiban hukum dan kebutuhan operasional yang wajar.</li>
+        <li><strong>Batasan penghapusan pada relay Nostr:</strong> karena Nostr menggunakan relay pihak ketiga, pesan/event yang sudah dipublikasikan ke relay publik mungkin tidak dapat sepenuhnya dihapus dari semua relay pihak ketiga.</li>
+      </ul>
+
+      <h2>7. Privasi Anak</h2>
+      <p>Randooom 2.0 tidak ditujukan untuk anak di bawah 13 tahun. Kami tidak dengan sengaja mengumpulkan informasi pribadi dari anak di bawah 13 tahun. Jika Anda adalah orang tua/wali dan yakin anak Anda memberikan data pribadi kepada kami, hubungi kami di <a href="mailto:yamashita.koike48@gmail.com">yamashita.koike48@gmail.com</a> agar kami dapat menindaklanjuti.</p>
+
+      <h2>8. Perubahan Kebijakan Privasi</h2>
+      <p>Kami dapat memperbarui Kebijakan Privasi ini dari waktu ke waktu. Perubahan akan ditampilkan pada halaman ini dengan tanggal berlaku yang diperbarui. Anda disarankan meninjau halaman ini secara berkala.</p>
+
+      <h2>9. Hubungi Kami</h2>
+      <p>Jika Anda memiliki pertanyaan tentang Kebijakan Privasi ini atau permintaan terkait data, hubungi:</p>
+      <ul>
+        <li><strong>Pengembang:</strong> Muhammad Andhika Widyatna (Sixcy)</li>
+        <li><strong>Email:</strong> <a href="mailto:yamashita.koike48@gmail.com">yamashita.koike48@gmail.com</a></li>
+        <li><strong>Aplikasi:</strong> Randooom 2.0 (<code>com.sixcy.randooom2</code>)</li>
+      </ul>
+
+      <footer>
+        &copy; 2026 Muhammad Andhika Widyatna (Sixcy). Kebijakan Privasi ini berlaku untuk Randooom 2.0.
+      </footer>
+    </article>
+  </main>
+</body>
+</html>
