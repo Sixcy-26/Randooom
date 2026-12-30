@@ -4,7 +4,7 @@
 
 **Aplikasi chat & panggilan Android (Firebase Auth + Nostr E2EE + Cloudflare Workers + LiveKit)**
 
-![Version](https://img.shields.io/badge/Version-2.3.0-0A7E8C?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-2.4.1-0A7E8C?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Language](https://img.shields.io/badge/Language-Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-Jetpack%20Compose%20%7C%20Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
@@ -29,11 +29,27 @@ Randooom 2.0 memisahkan **autentikasi akun** dari **kriptografi chat**:
 
 ## Apa yang Baru di Randooom 2.0
 
-- **Identitas aplikasi baru:** nama **Randooom 2.0**, `applicationId` **`com.sixcy.randooom2`** (`versionName 2.3.0`, `versionCode 26`, `minSdk 26`, `targetSdk/compileSdk 37`). `namespace` Kotlin tetap `com.sixcy.randooom` untuk kompatibilitas kode, sehingga aplikasi bisa dipasang berdampingan dengan Randooom lama tanpa bentrok provider/action.
+- **Identitas aplikasi baru:** nama **Randooom 2.0**, `applicationId` **`com.sixcy.randooom2`** (`versionName 2.4.1`, `versionCode 37`, `minSdk 26`, `targetSdk/compileSdk 37`). `namespace` Kotlin tetap `com.sixcy.randooom` untuk kompatibilitas kode, sehingga aplikasi bisa dipasang berdampingan dengan Randooom lama tanpa bentrok provider/action.
 - **Auth dipisah dari kriptografi chat:** login/daftar memakai **Firebase Auth** (Email/Password & Google). Tidak ada login tamu/anonymous, tidak ada SMS, dan tidak ada input kunci Nostr di UI. Identitas Nostr dibuat/dikelola secara internal per akun Firebase.
 - **Isolasi total namespace relay Nostr:** semua event publish/subscribe memakai namespace **`randooom2`** (bukan tag lama), sehingga traffic global/DM/grup/presence versi lama tidak bercampur.
-- **Cadangan lokal manual diganti:** backup `nsec` lokal/manual dan alur SAF lama diganti dengan **Cadangan Chat otomatis ke Google Drive `appDataFolder`** yang terenkripsi sisi klien, dengan pemulihan saat login/perangkat baru.
+- **Cadangan lokal manual diganti:** backup `nsec` lokal/manual dan alur SAF lama diganti dengan **Cadangan Chat otomatis ke Google Drive `appDataFolder`** yang terenkripsi sisi klien, dengan pemulihan saat login/perangkat baru. (Cadangan PIN Cloud via Firestore juga tersedia di rilis lanjutan.)
 - **Backend binding Firebase + Nostr:** `randooom-backend` memverifikasi **Firebase ID Token** dan menyediakan `POST /v1/auth/firebase-bind` (proof-of-possession Nostr) dengan fallback **NIP-98** sementara untuk kompatibilitas transisi.
+
+## Pembaruan Terbaru (v2.3.1 – v2.4.1)
+
+Ringkasan dari [CHANGELOG.md](CHANGELOG.md):
+
+- **v2.4.1:** keamanan random chat (lapor & blokir + anti-spam), pencarian pesan chat pribadi, pesan sementara 24 jam, preferensi bahasa/topik random matching, voice message (M4A/AAC, play/stop), sinkronisasi friend request, dan perbaikan presence online/offline.
+- **v2.4.0:** **Randooom AI** (chat multi-turn, mode buat gambar via Worker, kuota harian), **@randooomAI** publik di Feed, mention `@nama` + `@randooomAI` di chat, ringkasan chat/saran balasan cepat, bantu tulis Feed, serta perbaikan inset UI feed.
+- **v2.3.9:** perbaikan inset/keyboard bar input chat, navigasi sistem immersive (navigation bar), dan penanganan media picker `content://`/URI permission yang lebih aman.
+- **v2.3.8:** Feed anti-spam, notifikasi like/komentar feed, perbaikan login "Menyiapkan akunmu...", dan ikon status terkirim/dibaca.
+- **v2.3.7:** MVP Feed publik/teman (Nostr kind 1/5/7, cache lokal, anti-spoof signature/id check), riwayat panggilan, perbaikan audio/video call, media lokal/URL/content URI, dan sakelar penanda aplikasi aktif.
+- **v2.3.6:** hardening key grup (blokir key dari anggota kicked), rate-limit request key grup, re-decrypt balasan grup, dan penyimpanan ciphertext asli untuk retry decrypt.
+- **v2.3.5:** build ulang rilis + sinkronisasi perbaikan stabil grup/reaction/call/media.
+- **v2.3.4:** perbaikan sinkronisasi grup, reaksi emoji/toggle, hapus grup dengan konfirmasi, dan persiapan media kamera anti-OOM.
+- **v2.3.3:** cadangan PIN cloud (Firestore, enkripsi berbasis PIN) dan perbaikan login ulang/pemulihan kunci.
+- **v2.3.2:** perbaikan koneksi Google Drive dan tampilan nama user.
+- **v2.3.1:** perbaikan nama profil/sinkronisasi metadata Nostr, fallback nama ramah, dan emoji reaksi.
 
 ## Arsitektur Singkat
 
@@ -42,10 +58,12 @@ Randooom 2.0 memisahkan **autentikasi akun** dari **kriptografi chat**:
 | Login & sesi | Firebase Auth | Email/Password + Google Sign-In (Credential Manager). |
 | Otorisasi API backend | Firebase ID Token (`Bearer`) | Fallback NIP-98 sementara untuk kompatibilitas transisi. |
 | Chat & E2EE | Nostr (`npub`/`nsec` internal) | Identitas chat internal per Firebase UID; NIP-44/NIP-59/NIP-09 dipakai sesuai alur chat yang ada. |
+| Feed publik/teman | Nostr event publik (kind 1/5/7) | Feed MVP dengan cache lokal, validasi signature/event, dan anti-spam. |
+| AI assistant | Cloudflare Worker + Gemini API | Chat AI, ringkasan/saran balasan, bantu tulis feed, dan balasan `@randooomAI`. |
 | Panggilan suara/video | LiveKit Cloud (SFU) | Token panggilan diterbitkan backend. |
 | Notifikasi push | Firebase Cloud Messaging (FCM) | Registrasi token ke backend/presence DO. |
-| Backend | Cloudflare Workers + Durable Objects | Auth, presence, matchmaking, room, call, FCM registry, LiveKit token. |
-| Cadangan kunci/chat | Google Drive REST API v3 (`appDataFolder`) | Otorisasi via Play Services `AuthorizationClient`; payload terenkripsi sisi klien. |
+| Backend | Cloudflare Workers + Durable Objects | Auth, presence, matchmaking, room, call, FCM registry, LiveKit token, AI endpoint. |
+| Cadangan kunci/chat | Google Drive REST API v3 (`appDataFolder`) + Firestore (PIN) | Backup terenkripsi sisi klien; pemulihan saat login/perangkat baru. |
 | Penyimpanan lokal | SharedPreferences / file internal | Data lokal dipisah per akun (UID/pubkey) sesuai implementasi. |
 
 ## Fitur Utama
@@ -61,19 +79,40 @@ Randooom 2.0 memisahkan **autentikasi akun** dari **kriptografi chat**:
 - DM pribadi.
 - Grup (termasuk metadata/kunci grup, alur `group_key` / `group_key_request`).
 - Reaksi emoji, hapus pesan (NIP-09), indikator mengetik, presence/heartbeat.
-- Profil, teman, dan media.
+- Profil, teman, dan media (foto/video/voice message).
+- Pencarian pesan di chat pribadi.
+- Pesan sementara (expiry 24 jam).
+- Mention `@nama` dan panggilan `@randooomAI` di chat.
+- Random chat dengan preferensi bahasa/topik, aksi lapor & blokir, dan anti-spam.
+
+### Feed (MVP, Nostr publik)
+- Feed publik & feed teman.
+- Post teks (maks 500 karakter), balasan 1 level, suka/batal suka, hapus post/balasan sendiri.
+- Lapor + blokir pengguna, daftar buka blokir.
+- Notifikasi like/komentar feed.
+- Hardening anti-spam/anti-spoof (verifikasi event id/signature, filter tag, dedupe).
+
+### AI (Randooom AI)
+- Layar chat AI multi-turn (prompt cepat, salin jawaban, hapus riwayat).
+- Mode buat gambar via backend Worker (kuota harian).
+- Balasan `@randooomAI` di Feed/chat (melalui Worker, dengan autentikasi Firebase ID token).
+- Ringkasan chat & saran balasan cepat.
+- Bantu tulis Feed (Buatkan/Poles/Santai/Singkat).
 
 ### Panggilan & Notifikasi
 - Panggilan suara/video 1-on-1 (LiveKit) lewat backend Worker.
+- Riwayat panggilan.
 - Push/wake-up FCM.
 - Perpindahan kepemilikan token FCM ditangani saat akun berganti (lihat worker).
+- Sakelar penanda aplikasi aktif (channel service terpisah).
 
-### Cadangan Chat (Google Drive)
-- Tersedia untuk pengguna **Google** maupun **Email/Password** (Email/Password dapat menghubungkan Google Drive terpisah).
+### Cadangan Chat
+- **Google Drive `appDataFolder`:** tersedia untuk pengguna Google maupun Email/Password (bisa hubungkan Google Drive terpisah).
+- **Cadangan PIN Cloud (Firestore):** cadangan kunci akun terenkripsi berbasis PIN untuk pemulihan login/perangkat baru.
 - Cek cadangan sebelum membuat kunci lokal baru pada login/perangkat baru (pilih pulihkan atau mulai dari awal).
 - Backup otomatis via `WorkManager` (per akun UID) + tombol cadangkan sekarang.
 - State UI: belum terhubung, aktif, perlu sambung ulang, penyimpanan penuh, sedang proses.
-- Aksi: ubah kata sandi cadangan, putuskan sambungan, hapus cadangan di Drive (konfirmasi).
+- Aksi: ubah kata sandi cadangan, putuskan sambungan, hapus cadangan (konfirmasi).
 - Enkripsi sisi klien (AES-256-GCM, format v2) dengan kata sandi cadangan; proteksi lokal kata sandi cadangan memakai Android Keystore.
 
 ## Isolasi Protokol Relay Nostr (`randooom2`)
@@ -116,17 +155,7 @@ Sumber konstanta: `app/src/main/java/com/sixcy/randooom/nostr/RandooomProtocol.k
 - Akun Firebase (project) + Google Cloud Console.
 - Akun LiveKit Cloud (untuk panggilan).
 
-### 1) Konfigurasi Android (`local.properties`)
-
-Buat/isi `local.properties` di root project (file ini sudah di-ignore Git). Jangan commit nilai aslinya.
-
-```properties
-BACKEND_BASE_URL=https://<worker-anda>.workers.dev
-BACKEND_WS_URL=wss://<worker-anda>.workers.dev
-LIVEKIT_URL=wss://<project>.livekit.cloud
-```
-
-### 2) Firebase (wajib untuk Auth/FCM)
+### 1) Firebase (wajib untuk Auth/FCM)
 
 1. Daftarkan Android app dengan package **`com.sixcy.randooom2`** di Firebase Console.
 2. Aktifkan **Email/Password** dan **Google** di Firebase Authentication.
@@ -141,7 +170,7 @@ Lihat SHA lokal:
 
 > Jangan menuliskan fingerprint SHA pribadi ke README publik.
 
-### 3) Google Drive `appDataFolder` (Google Cloud Console)
+### 2) Google Drive `appDataFolder` (Google Cloud Console)
 
 Untuk fitur Cadangan Chat Google Drive:
 - Aktifkan **Google Drive API**.
@@ -150,7 +179,7 @@ Untuk fitur Cadangan Chat Google Drive:
 - Pastikan OAuth Android client sesuai package `com.sixcy.randooom2` + SHA-1.
 - Batasi API key Android ke package/SHA yang sesuai.
 
-### 4) Build & test Android (Windows PowerShell)
+### 3) Build & test Android (Windows PowerShell)
 
 ```powershell
 .\gradlew.bat :app:compileDebugKotlin
@@ -158,7 +187,7 @@ Untuk fitur Cadangan Chat Google Drive:
 .\gradlew.bat :app:assembleDebug
 ```
 
-### 5) Build release (debug-signed, sesuai konfigurasi saat ini)
+### 4) Build release (debug-signed, sesuai konfigurasi saat ini)
 
 ```powershell
 .\gradlew.bat :app:assembleRelease
@@ -175,6 +204,9 @@ Sumber: `app/src/test/java/com/sixcy/randooom/`.
 - `backup/DriveBackupLogicTest.kt` (mapping HTTP Drive + guard UID worker)
 - `nostr/RandooomProtocolTest.kt` (namespace/tag `randooom2`, penolakan tag legacy)
 - `peer/EncryptionHelperTest.kt`, `peer/PeerMessagePersistenceTest.kt`, `peer/DmGroupAsymmetryTest.kt`
+- `feed/FeedProtocolTest.kt`, `feed/FeedStoreTest.kt`
+- `ai/GeminiClientTest.kt`
+- `ui/MentionUtilsTest.kt`
 - `PeerMessageTest.kt`, `ExampleUnitTest.kt`
 
 ## Backend Cloudflare Workers (`worker/`)
@@ -191,6 +223,7 @@ Secret (set via Wrangler, jangan commit nilainya):
 - `LIVEKIT_URL`
 - `FCM_SERVICE_ACCOUNT_JSON`
 - `NIP98_ALLOWED_PUBKEYS` (opsional)
+- Secret AI/Worker untuk fitur `@randooomAI` & AI image/reply (mis. API key Gemini/AI dan `AI_BOT_NSEC`) sesuai kebutuhan deployment.
 
 ### Endpoint utama (lihat `worker/src/index.ts`)
 
@@ -204,6 +237,9 @@ Secret (set via Wrangler, jangan commit nilainya):
 - `POST /v1/calls/initiate`
 - `POST /v1/calls/:id/action`
 - `POST /v1/livekit/token`
+- `POST /v1/ai/reply` (balasan AI, auth Firebase ID token)
+- `POST /v1/ai/image` (buat gambar AI, auth Firebase ID token)
+- `GET /v1/ai/bot-info` (info bot AI publik)
 
 Auth:
 - `verifyAuthPubkey` menerima **Firebase Bearer token** terlebih dahulu, lalu fallback **NIP-98** (`Authorization: Nostr <token>`).
@@ -230,6 +266,7 @@ npx wrangler deploy
 │   └── src/
 │       ├── main/java/com/sixcy/randooom/
 │       │   ├── MainActivity.kt
+│       │   ├── ai/                     # Randooom AI (Gemini/Worker client, model, UI state)
 │       │   ├── auth/FirebaseAuthManager.kt
 │       │   ├── backend/RandooomBackend.kt
 │       │   ├── backup/
@@ -239,6 +276,7 @@ npx wrangler deploy
 │       │   │   ├── DriveBackupLogic.kt
 │       │   │   ├── DriveBackupWorker.kt
 │       │   │   └── GoogleDriveClient.kt
+│       │   ├── feed/                   # Feed publik/teman (Nostr kind 1/5/7)
 │       │   ├── nostr/
 │       │   │   ├── NostrSignerManager.kt
 │       │   │   └── RandooomProtocol.kt
@@ -247,20 +285,26 @@ npx wrangler deploy
 │       │   │   ├── PeerMessage.kt
 │       │   │   └── PeerViewModel.kt
 │       │   └── ui/
+│       │       ├── AiAssistantScreen.kt
 │       │       ├── AuthScreen.kt
 │       │       ├── RegisterScreen.kt
 │       │       └── SettingsScreen.kt
 │       └── test/java/com/sixcy/randooom/
+│           ├── ai/...
 │           ├── backup/...
+│           ├── feed/...
 │           ├── nostr/RandooomProtocolTest.kt
-│           └── peer/...
+│           ├── peer/...
+│           └── ui/...
 ├── worker/
 │   ├── wrangler.toml
 │   └── src/
 │       ├── index.ts
 │       ├── types.ts
+│       ├── ai/feedAi.ts
 │       ├── auth/firebase.ts
 │       └── do/FcmRegistryDO.ts
+├── web/                                # Web client (Vite/TS) terkait Randooom
 ├── CHANGELOG.md
 └── README.md
 ```
@@ -272,7 +316,7 @@ npx wrangler deploy
 - **Cadangan terenkripsi:** payload cadangan dienkripsi sisi klien (AES-256-GCM + PBKDF2 + salt/IV acak, format `v2`). Kata sandi cadangan tidak disimpan plaintext; proteksi lokal memakai Android Keystore.
 - **Nama file backup:** `randooom2_backup_<16-char-sha256-uid>.json` (per UID) untuk menghindari tabrakan antar akun.
 - **Peringatan penting:** kata sandi cadangan tidak bisa direset. Jika lupa kata sandi atau data aplikasi tersembunyi di Google Drive dihapus, cadangan chat terenkripsi tidak dapat dipulihkan.
-- **Rahasia repo:** jangan commit `local.properties`, `google-services.json`, service account, token, atau secret. Batasi API key Android sesuai package + SHA.
+- **Rahasia repo:** jangan commit `google-services.json`, service account, token, atau secret. Batasi API key Android sesuai package + SHA.
 
 ## Catatan Rilis & Checklist Sebelum Produksi
 
