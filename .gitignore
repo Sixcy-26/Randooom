@@ -17,3 +17,69 @@ local.properties
 # Firebase config (contains project keys; keep local only)
 app/google-services.json
 google-services.json
+*service-account*.json
+
+# Kotlin compiler error logs
+.kotlin/errors/
+
+hs_err_pid*.log
+replay_pid*.log
+
+
+# --- Audit hardening (auto-added) ---
+# Local config & secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+keystore.properties
+
+# Firebase / credentials
+*firebase-adminsdk*.json
+*credentials*.json
+*.pem
+*.p12
+*.key
+
+# Android signing / keystore
+*.jks
+*.keystore
+
+# Build & artifact output
+build/
+app/build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+
+# Node / Cloudflare Worker local
+node_modules/
+worker/node_modules/
+.wrangler/
+worker/.wrangler/
+dist/
+worker/dist/
+
+# IDE & OS
+.idea/
+.vscode/
+*.iml
+Thumbs.db
+desktop.ini
+*.lnk
+
+# Logs / crash / temp artifacts
+*.log
+.artifacts/
+implementation_plan.artifact.md
+build_compile_last.txt
+build_release_last.txt
+build_compile_audit.txt
+build_assemble_audit.txt
+build_lint_audit.txt

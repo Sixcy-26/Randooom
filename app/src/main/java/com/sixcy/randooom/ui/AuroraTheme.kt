@@ -1,6 +1,7 @@
 package com.sixcy.randooom.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -26,12 +27,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -303,7 +307,8 @@ fun AuroraCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier
+            .shadow(8.dp, shape, ambientColor = AuroraColors.Bg0.copy(alpha = 0.28f), spotColor = AuroraColors.Bg0.copy(alpha = 0.28f)),
         shape = shape,
         color = AuroraColors.Glass,
         contentColor = AuroraColors.Ink,
@@ -386,6 +391,47 @@ fun AuroraStatusDot(status: OnlineStatusState, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun StackedPresenceIndicator(
+    status: OnlineStatusState,
+    modifier: Modifier = Modifier,
+    showLabels: Boolean = false,
+    compact: Boolean = true
+) {
+    val dotSize = if (compact) 8.dp else 10.dp
+    val borderColor = AuroraColors.Bg0
+    Row(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Status: " + status.label
+        },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(dotSize)
+                .clip(CircleShape)
+                .background(status.color)
+                .border(BorderStroke(1.dp, borderColor), CircleShape)
+        )
+        if (showLabels) {
+            Text(status.label, fontSize = 8.sp, color = AuroraColors.Muted, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+fun DetailedPresenceStatus(
+    status: OnlineStatusState,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        AuroraStatusDot(status = status)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(text = status.label, fontSize = 12.sp, color = status.color)
+    }
+}
+
+@Composable
 fun AuroraPill(
     text: String,
     modifier: Modifier = Modifier,
@@ -435,7 +481,11 @@ fun AuroraMessageBubble(
     text: String,
     modifier: Modifier = Modifier,
     time: String? = null,
-    msgStatus: String = "sent" // "sent", "delivered", "read"
+    msgStatus: String = "sent", // "sent", "delivered", "read"
+    mentionPubkeys: List<String> = emptyList(),
+    resolveName: (String) -> String = { it },
+    resolveUsername: (String) -> String = { "" },
+    onMentionClick: (String) -> Unit = {}
 ) {
     val palette = LocalThemePalette.current
     val shape = RoundedCornerShape(
@@ -455,12 +505,26 @@ fun AuroraMessageBubble(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Column {
-                Text(
-                    text = text,
-                    fontSize = 14.sp,
-                    color = if (isOutgoing) Color.White else palette.ink,
-                    fontWeight = FontWeight.Normal
-                )
+                if ((mentionPubkeys.isNotEmpty() || text.contains("@randooomai", ignoreCase = true)) && text.contains("@")) {
+                    MentionText(
+                        text = text,
+                        mentions = mentionPubkeys,
+                        resolveName = resolveName,
+                        resolveUsername = resolveUsername,
+                        mentionColor = if (isOutgoing) Color.White else AuroraColors.Cyan,
+                        onMentionClick = onMentionClick,
+                        color = if (isOutgoing) Color.White else palette.ink,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                } else {
+                    Text(
+                        text = text,
+                        fontSize = 14.sp,
+                        color = if (isOutgoing) Color.White else palette.ink,
+                        fontWeight = FontWeight.Normal
+                    )
+                }
                 if (time != null) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Row(
@@ -475,11 +539,15 @@ fun AuroraMessageBubble(
                         )
                         if (isOutgoing) {
                             val tickColor = if (msgStatus == "read") Color.White else Color.White.copy(alpha = 0.75f)
-                            Text(
-                                text = if (msgStatus == "read" || msgStatus == "delivered") "✓✓" else "✓",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = tickColor
+                            Icon(
+                                imageVector = if (msgStatus == "read" || msgStatus == "delivered") Icons.Default.DoneAll else Icons.Default.Done,
+                                contentDescription = when (msgStatus) {
+                                    "read" -> "Dibaca"
+                                    "delivered" -> "Terkirim"
+                                    else -> "Terkirim"
+                                },
+                                tint = tickColor,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
@@ -578,22 +646,52 @@ fun RandooomAppTheme(
 
 @Composable
 fun FullScreenImageViewer(
-    imageBase64: String,
+    imageSource: String,
     onDismiss: () -> Unit,
     onSave: () -> Unit
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
-    val bitmap = remember(imageBase64) {
-        runCatching {
-            val base64 = imageBase64.substringAfter(",", "")
-            val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        }.getOrNull()
+    val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, imageSource) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                when {
+                    imageSource.startsWith("data:image") -> {
+                        val base64 = imageSource.substringAfter(",", "")
+                        val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                    imageSource.startsWith("content://") || imageSource.startsWith("file://") -> {
+                        context.contentResolver.openInputStream(android.net.Uri.parse(imageSource))?.use {
+                            android.graphics.BitmapFactory.decodeStream(it)
+                        }
+                    }
+                    imageSource.startsWith("http://") || imageSource.startsWith("https://") -> {
+                        val conn = (java.net.URL(imageSource).openConnection() as java.net.HttpURLConnection)
+                        try {
+                            conn.connectTimeout = 15000
+                            conn.readTimeout = 30000
+                            conn.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                    else -> {
+                        val f = java.io.File(imageSource)
+                        if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null
+                    }
+                }
+            }.getOrNull()
+        }
     }
 
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -612,9 +710,10 @@ fun FullScreenImageViewer(
             },
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
+        val bmp = bitmap
+        if (bmp != null) {
             androidx.compose.foundation.Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = bmp.asImageBitmap(),
                 contentDescription = "Full Image",
                 modifier = Modifier
                     .fillMaxSize()
@@ -663,5 +762,6 @@ fun FullScreenImageViewer(
                 )
             }
         }
+    }
     }
 }

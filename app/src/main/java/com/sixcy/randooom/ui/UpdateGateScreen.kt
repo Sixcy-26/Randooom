@@ -107,11 +107,11 @@ fun UpdateGateScreen(
         ) {
             Image(
                 painter = painterResource(id = R.drawable.app_logo),
-                contentDescription = "Logo Randooom",
+                contentDescription = "Logo Randooom 2.0",
                 modifier = Modifier.size(120.dp)
             )
             Spacer(modifier = Modifier.height(16.dp))
-            Text("Randooom", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = AuroraColors.Ink)
+            Text("Randooom 2.0", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = AuroraColors.Ink)
             Spacer(modifier = Modifier.height(8.dp))
 
             if (checking) {
@@ -234,3 +234,4 @@ internal fun installDownloadedApk(context: Context, file: File): String? {
     context.startActivity(intent)
     return null
 }
+

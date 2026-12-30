@@ -1,4 +1,4 @@
-package com.sixcy.randooom.notif
+﻿package com.sixcy.randooom.notif
 
 import android.app.PendingIntent
 import android.app.Service
@@ -60,11 +60,12 @@ class RandooomKeepAliveService : Service() {
 
         val notif = NotificationCompat.Builder(this, ChatNotifications.CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.app_logo)
-            .setContentTitle("Randooom aktif")
+            .setContentTitle("Randooom 2.0 aktif")
             .setContentText("Notifikasi chat aktif dan aplikasi tetap berjalan.")
             .setOngoing(true)
             .setContentIntent(pending)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -123,3 +124,4 @@ class RandooomKeepAliveService : Service() {
         }
     }
 }
+

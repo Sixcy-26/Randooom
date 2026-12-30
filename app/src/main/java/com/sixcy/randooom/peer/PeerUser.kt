@@ -5,11 +5,13 @@ data class PeerUser(
     val username: String,
     val fullName: String,
     val statusMessage: String = "Available (Ready for P2P)",
-    val isOnline: Boolean = true,
-    val presenceState: String = "online_foreground", // "online_foreground", "online_background", "offline"
-    val lastHeartbeatTimestamp: Long = System.currentTimeMillis(),
+    // User dianggap offline sampai ada presence/heartbeat nyata dari relay.
+    val isOnline: Boolean = false,
+    val presenceState: String = "offline", // "online_foreground", "online_background", "offline"
+    val lastHeartbeatTimestamp: Long = 0L,
     val isFriend: Boolean = false,
-    val photoBase64: String? = null
+    val photoBase64: String? = null,
+    val profileCreatedAt: Long = 0L // Nostr kind 0 created_at (seconds)
 ) {
     val name: String get() = fullName
 
@@ -28,4 +30,11 @@ data class PeerUser(
         }
         return OnlineStatusState.fromString(presenceState)
     }
+
+    /**
+     * Resolves WebRTC presence independently from Nostr presence.
+     * WebRTC is considered online only when a real WebRTC session/call connection is active
+     * (reported by peer heartbeat) and the heartbeat is still within TTL.
+     */
+
 }
