@@ -90,6 +90,25 @@ class LiveKitCallManager(
                 currentRoomName = roomName
                 currentCallId = callId
 
+                // Set preferred audio route before connect so AudioSwitchHandler picks correctly.
+                lkRoom.audioSwitchHandler?.let { handler ->
+                    handler.preferredDeviceList = if (video) {
+                        listOf(
+                            com.twilio.audioswitch.AudioDevice.BluetoothHeadset::class.java,
+                            com.twilio.audioswitch.AudioDevice.WiredHeadset::class.java,
+                            com.twilio.audioswitch.AudioDevice.Speakerphone::class.java,
+                            com.twilio.audioswitch.AudioDevice.Earpiece::class.java,
+                        )
+                    } else {
+                        listOf(
+                            com.twilio.audioswitch.AudioDevice.BluetoothHeadset::class.java,
+                            com.twilio.audioswitch.AudioDevice.WiredHeadset::class.java,
+                            com.twilio.audioswitch.AudioDevice.Earpiece::class.java,
+                            com.twilio.audioswitch.AudioDevice.Speakerphone::class.java,
+                        )
+                    }
+                }
+
                 CallForegroundService.start(
                     context = context.applicationContext,
                     callId = callId,
@@ -105,6 +124,7 @@ class LiveKitCallManager(
                     lkRoom.localParticipant.setCameraEnabled(true)
                 }
                 // Voice mode defaults: audio-only; video upgrade can enable camera track later.
+                _isSpeakerOn.value = video
                 applyAudioRoute(speaker = video)
                 updateProximityForCurrentCall(isVideo = video)
                 updateLocalTrackState(lkRoom)
@@ -185,11 +205,47 @@ class LiveKitCallManager(
 
     private fun applyAudioRoute(speaker: Boolean) {
         try {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = speaker
-        } catch (_: Exception) {}
+            val handler = room?.audioSwitchHandler
+            if (handler != null) {
+                val devices = handler.availableAudioDevices
+                val target = if (speaker) {
+                    devices.firstOrNull { it is com.twilio.audioswitch.AudioDevice.Speakerphone }
+                        ?: devices.firstOrNull { it.name.equals("Speakerphone", ignoreCase = true) }
+                } else {
+                    devices.firstOrNull { it is com.twilio.audioswitch.AudioDevice.BluetoothHeadset }
+                        ?: devices.firstOrNull { it is com.twilio.audioswitch.AudioDevice.WiredHeadset }
+                        ?: devices.firstOrNull { it is com.twilio.audioswitch.AudioDevice.Earpiece }
+                        ?: devices.firstOrNull { it.name.equals("Earpiece", ignoreCase = true) }
+                }
+                if (target != null) {
+                    handler.selectDevice(target)
+                } else {
+                    // Device list may not be ready yet; let AudioSwitchHandler preferred list decide.
+                    handler.preferredDeviceList = if (speaker) {
+                        listOf(
+                            com.twilio.audioswitch.AudioDevice.BluetoothHeadset::class.java,
+                            com.twilio.audioswitch.AudioDevice.WiredHeadset::class.java,
+                            com.twilio.audioswitch.AudioDevice.Speakerphone::class.java,
+                            com.twilio.audioswitch.AudioDevice.Earpiece::class.java,
+                        )
+                    } else {
+                        listOf(
+                            com.twilio.audioswitch.AudioDevice.BluetoothHeadset::class.java,
+                            com.twilio.audioswitch.AudioDevice.WiredHeadset::class.java,
+                            com.twilio.audioswitch.AudioDevice.Earpiece::class.java,
+                            com.twilio.audioswitch.AudioDevice.Speakerphone::class.java,
+                        )
+                    }
+                }
+            } else {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = speaker
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "applyAudioRoute failed: ${e.message}")
+        }
         updateProximityLock(shouldEnable = !speaker && (_localVideoTrack.value == null))
     }
 

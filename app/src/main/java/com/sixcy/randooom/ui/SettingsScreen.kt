@@ -78,6 +78,9 @@ fun SettingsScreen(
     friends: List<PeerUser> = emptyList(),
     chatGroups: List<com.sixcy.randooom.peer.ChatGroup> = emptyList(),
     blockedUsers: List<PeerUser> = emptyList(),
+    feedBlockedPubkeys: List<String> = emptyList(),
+    onUnblockFeedUser: (String) -> Unit = {},
+    resolveFeedName: (String) -> String = { it.take(10) },
     onBack: () -> Unit,
     onUpdateFullName: (String) -> Unit,
     onUpdateStatus: (String) -> Unit,
@@ -100,7 +103,8 @@ fun SettingsScreen(
     onResetPassword: () -> Unit = {},
     onLogout: () -> Unit = {},
     onChangeBackupPin: suspend (currentPin: CharArray, newPin: CharArray, confirmNewPin: CharArray) -> Unit = { _, _, _ -> },
-    onClearAllDataAndReset: () -> Unit = {}
+    onClearAllDataAndReset: () -> Unit = {},
+    onOnlineVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     var page by remember { mutableStateOf(SettingsPage.MAIN) }
     val backAction = {
@@ -127,7 +131,7 @@ fun SettingsScreen(
                 SettingsPage.APPEARANCE -> AppearanceSettings(currentThemeMode, onThemeChange)
                 SettingsPage.CHATS -> ChatsSettings(onExportBackup, onRestoreBackup, onClearAllChats, isDeletingEvents, onRequestDeleteMyRelayEvents)
                 SettingsPage.NOTIFICATIONS -> NotificationSettings(friends = friends, chatGroups = chatGroups)
-                SettingsPage.PRIVACY -> PrivacySettings(onRequestAppPermissions, onOpenBlocked = { page = SettingsPage.BLOCKED_USERS })
+                SettingsPage.PRIVACY -> PrivacySettings(onRequestAppPermissions, onOpenBlocked = { page = SettingsPage.BLOCKED_USERS }, onOnlineVisibilityChanged = onOnlineVisibilityChanged)
                 SettingsPage.APP -> AppSettings(onCheckUpdate, onRequestAppPermissions)
                 SettingsPage.BLOCKED_USERS -> BlockedUsersScreen(blockedUsers = blockedUsers, onBack = { page = SettingsPage.PRIVACY }, onUnblock = onUnblockUser)
             }
@@ -202,7 +206,8 @@ private fun AccountSettings(
     onResetPassword: () -> Unit = {},
     onLogout: () -> Unit = {},
     onChangeBackupPin: suspend (currentPin: CharArray, newPin: CharArray, confirmNewPin: CharArray) -> Unit = { _, _, _ -> },
-    onClearAllDataAndReset: () -> Unit = {}
+    onClearAllDataAndReset: () -> Unit = {},
+    onOnlineVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     var fullNameInput by remember { mutableStateOf(currentUser?.fullName ?: firebaseName) }
@@ -660,8 +665,8 @@ private fun NotificationSettings(
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             Text(subtitle, fontSize = 12.sp, color = AuroraColors.Muted)
             Spacer(modifier = Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
+            Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("Silent", fontSize = 13.sp)
                     Text("Matikan suara/getar notifikasi", fontSize = 11.sp, color = AuroraColors.Muted)
                 }
@@ -670,8 +675,8 @@ private fun NotificationSettings(
                     com.sixcy.randooom.notif.ChatNotifications.setMuted(context, type, it)
                 })
             }
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
+            Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("Getar", fontSize = 13.sp)
                     Text("Getarkan perangkat", fontSize = 11.sp, color = AuroraColors.Muted)
                 }
@@ -687,8 +692,106 @@ private fun NotificationSettings(
         }
     }
 
+    var showServiceNotifDialog by remember { mutableStateOf(false) }
+    var serviceNotifEnabled by remember { mutableStateOf(false) }
+    var appNotificationsEnabled by remember { mutableStateOf(true) }
+
+    fun refreshServiceNotifState() {
+        com.sixcy.randooom.notif.ChatNotifications.ensureServiceNotificationChannel(context)
+        appNotificationsEnabled = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        serviceNotifEnabled = com.sixcy.randooom.notif.ChatNotifications.isServiceNotificationEnabled(context)
+    }
+
+    LaunchedEffect(Unit) { refreshServiceNotifState() }
+
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                refreshServiceNotifState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun openServiceNotificationSettings() {
+        com.sixcy.randooom.notif.ChatNotifications.ensureServiceNotificationChannel(context)
+        val pkg = context.packageName
+        val channelIntent = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, pkg)
+            putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, com.sixcy.randooom.notif.ChatNotifications.CHANNEL_SERVICE)
+        }
+        val appNotifIntent = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, pkg)
+        }
+        val detailsIntent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+        val opened = runCatching {
+            if (appNotificationsEnabled) context.startActivity(channelIntent) else context.startActivity(appNotifIntent)
+            true
+        }.getOrDefault(false)
+        if (!opened) {
+            val fallbackOpened = runCatching { context.startActivity(appNotifIntent); true }.getOrDefault(false)
+            if (!fallbackOpened) runCatching { context.startActivity(detailsIntent) }
+        }
+    }
+
+    if (showServiceNotifDialog) {
+        val (dialogTitle, dialogText) = when {
+            !appNotificationsEnabled -> "Izin notifikasi aplikasi mati" to
+                "Izin notifikasi aplikasi sedang mati. Buka pengaturan notifikasi aplikasi untuk mengaktifkannya. Aplikasi dan pesan masuk tetap berjalan normal."
+            serviceNotifEnabled -> "Sembunyikan penanda aktif" to
+                "Di halaman berikutnya, matikan opsi notifikasi agar penanda tersembunyi. Aplikasi dan pesan masuk tetap berjalan normal."
+            else -> "Tampilkan penanda aktif" to
+                "Di halaman berikutnya, aktifkan kembali opsi notifikasi penanda aktif."
+        }
+        AlertDialog(
+            onDismissRequest = { showServiceNotifDialog = false },
+            title = { Text(dialogTitle, fontWeight = FontWeight.Bold) },
+            text = { Column(modifier = Modifier.verticalScroll(rememberScrollState())) { Text(dialogText) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    showServiceNotifDialog = false
+                    openServiceNotificationSettings()
+                }) { Text("Buka Pengaturan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showServiceNotifDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
     SectionHeader("Notifikasi")
     SettingsGroup {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Spacer(modifier = Modifier.width(40.dp))
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Tampilkan penanda aplikasi aktif", fontSize = 15.sp, color = AuroraColors.Ink, lineHeight = 20.sp)
+                Text(
+                    "Menyembunyikan notifikasi ini tidak mematikan aplikasi maupun notifikasi pesan masuk.",
+                    fontSize = 12.sp,
+                    color = AuroraColors.Muted,
+                    lineHeight = 16.sp
+                )
+                if (!appNotificationsEnabled) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "Izin notifikasi aplikasi sedang mati. Nyalakan dulu agar pengaturan ini bisa dipakai.",
+                        fontSize = 11.sp,
+                        color = AuroraColors.Muted,
+                        lineHeight = 15.sp
+                    )
+                }
+            }
+            Switch(
+                checked = serviceNotifEnabled,
+                onCheckedChange = { showServiceNotifDialog = true }
+            )
+        }
+        SettingsDivider()
         CategoryRow("private", "Chat pribadi", "Pesan chat pribadi")
         SettingsDivider()
         CategoryRow("group", "Chat grup", "Pesan grup buatan user")
@@ -705,15 +808,33 @@ private fun NotificationSettings(
 
 @android.annotation.SuppressLint("BatteryLife")
 @Composable
-private fun PrivacySettings(onRequestAppPermissions: () -> Unit = {}, onOpenBlocked: () -> Unit = {}) {
+private fun PrivacySettings(onRequestAppPermissions: () -> Unit = {}, onOpenBlocked: () -> Unit = {}, onOnlineVisibilityChanged: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val prefs = context.getSharedPreferences("randooom_prefs", android.content.Context.MODE_PRIVATE)
     var biometricLockEnabled by remember { mutableStateOf(prefs.getBoolean("biometric_lock_enabled", false)) }
+    var showOnlineStatus by remember { mutableStateOf(prefs.getBoolean("privacy_show_online", true)) }
+    var showLastSeen by remember { mutableStateOf(prefs.getBoolean("privacy_show_last_seen", true)) }
+    var sendReadReceipts by remember { mutableStateOf(prefs.getBoolean("privacy_read_receipts", true)) }
     var msg by remember { mutableStateOf("") }
 
     SectionHeader("Privasi")
     SettingsGroup {
+        SettingsSwitchRow("Tampilkan status online", "Teman dapat melihat saat kamu online", showOnlineStatus) {
+            showOnlineStatus = it
+            prefs.edit().putBoolean("privacy_show_online", it).apply()
+            onOnlineVisibilityChanged(it)
+            msg = if (it) "Status online terlihat." else "Status online disembunyikan."
+        }
+        SettingsSwitchRow("Tampilkan terakhir dilihat", "Bagikan waktu terakhir aktif", showLastSeen) {
+            showLastSeen = it
+            prefs.edit().putBoolean("privacy_show_last_seen", it).apply()
+        }
+        SettingsSwitchRow("Tanda pesan dibaca", "Kirim status saat pesan sudah dibaca", sendReadReceipts) {
+            sendReadReceipts = it
+            prefs.edit().putBoolean("privacy_read_receipts", it).apply()
+        }
         SettingsActionRow(Icons.Default.Block, "Teman diblokir", "Lihat dan buka blokir teman", onClick = onOpenBlocked)
+        if (msg.isNotBlank()) InfoText(msg)
     }
 
     SectionHeader("Keamanan")
@@ -947,14 +1068,14 @@ private fun SettingsDivider() {
 @Composable
 private fun SettingsActionRow(icon: ImageVector, title: String, subtitle: String, tint: Color = MaterialTheme.colorScheme.primary, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
         Spacer(modifier = Modifier.width(18.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, color = AuroraColors.Ink)
-            Text(subtitle, fontSize = 12.sp, color = AuroraColors.Muted)
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontSize = 15.sp, color = AuroraColors.Ink, lineHeight = 20.sp)
+            Text(subtitle, fontSize = 12.sp, color = AuroraColors.Muted, lineHeight = 16.sp)
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = AuroraColors.Muted)
     }
@@ -963,13 +1084,13 @@ private fun SettingsActionRow(icon: ImageVector, title: String, subtitle: String
 @Composable
 private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Spacer(modifier = Modifier.width(40.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, color = AuroraColors.Ink)
-            Text(subtitle, fontSize = 12.sp, color = AuroraColors.Muted)
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontSize = 15.sp, color = AuroraColors.Ink, lineHeight = 20.sp)
+            Text(subtitle, fontSize = 12.sp, color = AuroraColors.Muted, lineHeight = 16.sp)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }

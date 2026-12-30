@@ -7,9 +7,11 @@ import com.sixcy.randooom.backup.InvalidPinException
 import com.sixcy.randooom.backup.KeyBackupState
 import com.sixcy.randooom.backup.PinBackupCrypto
 import com.sixcy.randooom.nostr.Nip19
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeout
 import kotlin.math.min
 
 sealed interface IdentityGateState {
@@ -64,33 +66,42 @@ class IdentityGateCoordinator(
         currentUid = cleanUid
         _state.value = IdentityGateState.Checking
 
-        if (hasLocalKey(cleanUid)) {
-            val loaded = runCatching { loadLocalKey(cleanUid) }.getOrDefault(false)
-            if (loaded) {
-                val bind = runCatching { bindAfterReady(cleanUid, "") }.getOrElse { Result.failure(it) }
-                _state.value = IdentityGateState.Ready(cleanUid, npub = "", bindWarning = bind.exceptionOrNull()?.message)
+        try {
+            if (hasLocalKey(cleanUid)) {
+                val loaded = runCatching { withTimeout(15_000L) { loadLocalKey(cleanUid) } }.getOrDefault(false)
+                if (loaded) {
+                    val bind = runCatching { withTimeout(20_000L) { bindAfterReady(cleanUid, "") } }.getOrElse { Result.failure(it) }
+                    _state.value = IdentityGateState.Ready(cleanUid, npub = "", bindWarning = bind.exceptionOrNull()?.message)
+                    return
+                }
+                _state.value = IdentityGateState.RetryableError("Kunci akun di perangkat ini tidak bisa dibuka. Coba lagi.")
                 return
             }
-            _state.value = IdentityGateState.RetryableError("Kunci akun di perangkat ini tidak bisa dibuka. Coba lagi.")
-            return
-        }
 
-        val backupState = try {
-            backupRepo.checkBackup(cleanUid)
+            val backupState = try {
+                withTimeout(20_000L) { backupRepo.checkBackup(cleanUid) }
+            } catch (_: TimeoutCancellationException) {
+                _state.value = IdentityGateState.RetryableError("Pemeriksaan akun terlalu lama. Periksa koneksi internet lalu coba lagi.")
+                return
+            } catch (_: Exception) {
+                _state.value = IdentityGateState.RetryableError("Tidak bisa memeriksa cadangan akun. Periksa koneksi internet lalu coba lagi.")
+                return
+            }
+
+            when (backupState) {
+                is KeyBackupState.NotFound -> _state.value = IdentityGateState.NeedsNewPin
+                is KeyBackupState.Found -> _state.value = IdentityGateState.NeedsUnlockPin(
+                    uid = cleanUid,
+                    npub = backupState.npub,
+                    encryptedNsec = backupState.encryptedNsec,
+                    failedAttempts = failedPinAttempts,
+                    lockedUntilMs = lockUntilMs
+                )
+            }
+        } catch (_: TimeoutCancellationException) {
+            _state.value = IdentityGateState.RetryableError("Menyiapkan akun terlalu lama. Periksa koneksi internet lalu coba lagi.")
         } catch (_: Exception) {
-            _state.value = IdentityGateState.RetryableError("Tidak bisa memeriksa cadangan akun. Periksa koneksi internet lalu coba lagi.")
-            return
-        }
-
-        when (backupState) {
-            is KeyBackupState.NotFound -> _state.value = IdentityGateState.NeedsNewPin
-            is KeyBackupState.Found -> _state.value = IdentityGateState.NeedsUnlockPin(
-                uid = cleanUid,
-                npub = backupState.npub,
-                encryptedNsec = backupState.encryptedNsec,
-                failedAttempts = failedPinAttempts,
-                lockedUntilMs = lockUntilMs
-            )
+            _state.value = IdentityGateState.RetryableError("Gagal menyiapkan akun. Coba lagi.")
         }
     }
 
@@ -107,13 +118,13 @@ class IdentityGateCoordinator(
             val payload = PinBackupCrypto.encryptNsec(cleanUid, npub, nsec, pin)
 
             try {
-                backupRepo.saveNewIdentity(cleanUid, npub, payload)
+                withTimeout(30_000L) { backupRepo.saveNewIdentity(cleanUid, npub, payload) }
             } catch (_: IdentityAlreadyExistsException) {
                 onFirebaseSignedIn(cleanUid)
                 return
             } catch (_: Exception) {
                 // Jika server sebenarnya sudah menyimpan tapi respons gagal, cek ulang agar tidak buat identitas baru.
-                val recheck = runCatching { backupRepo.checkBackup(cleanUid) }.getOrNull()
+                val recheck = runCatching { withTimeout(15_000L) { backupRepo.checkBackup(cleanUid) } }.getOrNull()
                 if (recheck is KeyBackupState.Found) {
                     _state.value = IdentityGateState.NeedsUnlockPin(
                         uid = cleanUid,
@@ -138,7 +149,7 @@ class IdentityGateCoordinator(
                 return
             }
 
-            val bind = runCatching { bindAfterReady(cleanUid, npub) }.getOrElse { Result.failure(it) }
+            val bind = runCatching { withTimeout(20_000L) { bindAfterReady(cleanUid, npub) } }.getOrElse { Result.failure(it) }
             failedPinAttempts = 0
             lockUntilMs = 0L
             _state.value = IdentityGateState.Ready(cleanUid, npub = npub, bindWarning = bind.exceptionOrNull()?.message)
@@ -194,7 +205,7 @@ class IdentityGateCoordinator(
                 _state.value = IdentityGateState.RetryableError("Cadangan akun tidak cocok. Hubungi dukungan aplikasi.")
                 return
             }
-            val bind = runCatching { bindAfterReady(uid, importedNpub) }.getOrElse { Result.failure(it) }
+            val bind = runCatching { withTimeout(20_000L) { bindAfterReady(uid, importedNpub) } }.getOrElse { Result.failure(it) }
             failedPinAttempts = 0
             lockUntilMs = 0L
             _state.value = IdentityGateState.Ready(uid, npub = importedNpub, bindWarning = bind.exceptionOrNull()?.message)

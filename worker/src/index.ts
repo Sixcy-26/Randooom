@@ -9,6 +9,22 @@ import { RandomRoomDO } from "./do/RandomRoomDO";
 import { CallSessionDO } from "./do/CallSessionDO";
 import { FcmRegistryDO } from "./do/FcmRegistryDO";
 import { PRIVACY_POLICY_HTML } from "./privacyPolicyHtml";
+import {
+  AI_BOT_HANDLE,
+  MAX_IMAGE_PROMPT_CHARS,
+  MAX_POST_CONTEXT_CHARS,
+  broadcastNostrEvent,
+  callGeminiForFeedReply,
+  callGeminiForImageGeneration,
+  getAiConfig,
+  getAiImageConfig,
+  isMediaOrBase64Payload,
+  loadBotKeypair,
+  normalizeHexId,
+  normalizeRelayList,
+  parsePostImageDataUrl,
+  signFeedAiReplyEvent,
+} from "./ai/feedAi";
 
 export { UserPresenceDO, MatchmakerDO, RandomRoomDO, CallSessionDO, FcmRegistryDO };
 
@@ -282,6 +298,186 @@ async function handleLiveKitToken(request: Request, env: Env): Promise<Response>
   return err("Invalid scope", 400);
 }
 
+async function handleAiBotInfo(env: Env): Promise<Response> {
+  const keypair = loadBotKeypair(env);
+  const { model, dailyLimit, maxInputChars } = getAiConfig(env);
+  const { imageModel, imageDailyLimit } = getAiImageConfig(env);
+  return json({
+    ok: true,
+    handle: AI_BOT_HANDLE,
+    pubkey: keypair?.pubkeyHex || "",
+    model,
+    imageModel,
+    dailyLimit,
+    imageDailyLimit,
+    maxInputChars,
+    configured: Boolean(keypair && (env.GEMINI_API_KEY || "").trim()),
+    imageConfigured: Boolean((env.GEMINI_API_KEY || "").trim()),
+  });
+}
+
+async function handleAiReply(request: Request, env: Env): Promise<Response> {
+  const auth = request.headers.get("authorization") || "";
+  if (!auth.toLowerCase().startsWith("bearer ")) {
+    return err("Firebase ID Token wajib disertakan.", 401, { code: "FIREBASE_TOKEN_REQUIRED" });
+  }
+  const fb = await verifyFirebaseIdToken(request, env);
+  if (fb instanceof Response) return fb;
+
+  const raw = await request.text();
+  let body: any = {};
+  if (raw) {
+    try { body = JSON.parse(raw); } catch { return err("Format JSON tidak valid.", 400); }
+  }
+
+  const { dailyLimit, maxInputChars } = getAiConfig(env);
+  const rootEventId = normalizeHexId(body.rootEventId);
+  const replyToEventId = normalizeHexId(body.replyToEventId);
+  const authorPubkey = normalizeHexId(body.authorPubkey);
+  const rawPostContent = String(body.postContent ?? "");
+  const rawCommentContent = String(body.commentContent ?? "");
+  const rawPostImageDataUrl = String(body.postImageDataUrl ?? "");
+
+  if (!isHexPubkey(rootEventId)) return err("rootEventId tidak valid.", 400);
+  if (!isHexPubkey(replyToEventId)) return err("replyToEventId tidak valid.", 400);
+  if (!isHexPubkey(authorPubkey)) return err("authorPubkey tidak valid.", 400);
+
+  if (isMediaOrBase64Payload(rawCommentContent)) {
+    return err("@randooomAI hanya mendukung pertanyaan teks.", 400, { code: "TEXT_ONLY" });
+  }
+  const commentContent = safeString(rawCommentContent.trim(), maxInputChars);
+  if (!commentContent) {
+    return err("Pertanyaan untuk @randooomAI tidak boleh kosong.", 400);
+  }
+  const postImage =
+    parsePostImageDataUrl(rawPostImageDataUrl) ||
+    parsePostImageDataUrl(rawPostContent);
+  const postContent = postImage || isMediaOrBase64Payload(rawPostContent)
+    ? ""
+    : safeString(rawPostContent.trim(), MAX_POST_CONTEXT_CHARS);
+
+  const keypair = loadBotKeypair(env);
+  if (!keypair || !(env.GEMINI_API_KEY || "").trim()) {
+    return err("Layanan @randooomAI belum dikonfigurasi.", 503, { code: "AI_NOT_CONFIGURED" });
+  }
+
+  // Prevent infinite self-reply loops
+  if (authorPubkey === keypair.pubkeyHex) {
+    return json({ ok: true, skipped: true, reason: "self_mention", pubkey: keypair.pubkeyHex });
+  }
+
+  // Atomic daily rate limit per Firebase uid via Durable Object SQLite
+  const reg = fcmRegistryStub(env);
+  const quotaRes = await reg.fetch("https://do/ai-quota/consume", {
+    method: "POST",
+    body: JSON.stringify({ uid: fb.uid, limit: dailyLimit }),
+  });
+  const quotaData = await quotaRes.json().catch(() => ({} as any)) as any;
+  if (quotaRes.status === 429 || !quotaData?.ok) {
+    return err(
+      quotaData?.error || `Batas tanya @randooomAI harian kamu sudah tercapai (${dailyLimit}/${dailyLimit}). Coba lagi besok.`,
+      429,
+      { code: "AI_DAILY_LIMIT", remainingQuota: 0, limit: dailyLimit }
+    );
+  }
+  const remainingQuota = Number(quotaData.remaining ?? 0);
+  const quotaDay = String(quotaData.day || "");
+
+  const gemini = await callGeminiForFeedReply(env, postContent, commentContent, maxInputChars, postImage);
+  if (!gemini.ok) {
+    // Refund quota when upstream fails so user isn't penalized
+    await reg.fetch("https://do/ai-quota/refund", {
+      method: "POST",
+      body: JSON.stringify({ uid: fb.uid, day: quotaDay }),
+    }).catch(() => {});
+    return err(gemini.message, gemini.status, { code: "AI_UPSTREAM_ERROR" });
+  }
+
+  const event = await signFeedAiReplyEvent(keypair, {
+    rootEventId,
+    replyToEventId,
+    authorPubkey,
+    content: gemini.text,
+  });
+
+  const relays = normalizeRelayList(body.relays);
+  const broadcast = await broadcastNostrEvent(event, relays);
+
+  return json({
+    ok: true,
+    eventId: event.id,
+    pubkey: keypair.pubkeyHex,
+    content: event.content,
+    remainingQuota,
+    event,
+    broadcast,
+  });
+}
+
+async function handleAiImage(request: Request, env: Env): Promise<Response> {
+  const auth = request.headers.get("authorization") || "";
+  if (!auth.toLowerCase().startsWith("bearer ")) {
+    return err("Firebase ID Token wajib disertakan.", 401, { code: "FIREBASE_TOKEN_REQUIRED" });
+  }
+  const fb = await verifyFirebaseIdToken(request, env);
+  if (fb instanceof Response) return fb;
+
+  const raw = await request.text();
+  let body: any = {};
+  if (raw) {
+    try { body = JSON.parse(raw); } catch { return err("Format JSON tidak valid.", 400); }
+  }
+
+  const prompt = safeString(String(body.prompt ?? "").trim(), MAX_IMAGE_PROMPT_CHARS);
+  if (!prompt) {
+    return err("Deskripsi gambar tidak boleh kosong.", 400);
+  }
+  if (isMediaOrBase64Payload(prompt)) {
+    return err("Masukkan deskripsi teks untuk membuat gambar.", 400, { code: "TEXT_ONLY" });
+  }
+
+  if (!(env.GEMINI_API_KEY || "").trim()) {
+    return err("Layanan pembuat gambar AI belum dikonfigurasi.", 503, { code: "AI_NOT_CONFIGURED" });
+  }
+
+  const { imageDailyLimit } = getAiImageConfig(env);
+  const reg = fcmRegistryStub(env);
+  const quotaRes = await reg.fetch("https://do/ai-quota/consume", {
+    method: "POST",
+    body: JSON.stringify({ uid: fb.uid, bucket: "image", limit: imageDailyLimit }),
+  });
+  const quotaData = await quotaRes.json().catch(() => ({} as any)) as any;
+  if (quotaRes.status === 429 || !quotaData?.ok) {
+    return err(
+      quotaData?.error || `Batas buat gambar AI harian kamu sudah tercapai (${imageDailyLimit}/${imageDailyLimit}). Coba lagi besok.`,
+      429,
+      { code: "AI_IMAGE_DAILY_LIMIT", remainingQuota: 0, limit: imageDailyLimit }
+    );
+  }
+
+  const remainingQuota = Number(quotaData.remaining ?? 0);
+  const quotaDay = String(quotaData.day || "");
+
+  const generated = await callGeminiForImageGeneration(env, prompt, body.aspectRatio);
+  if (!generated.ok) {
+    await reg.fetch("https://do/ai-quota/refund", {
+      method: "POST",
+      body: JSON.stringify({ uid: fb.uid, bucket: "image", day: quotaDay }),
+    }).catch(() => {});
+    return err(generated.message, generated.status, { code: "AI_IMAGE_UPSTREAM_ERROR" });
+  }
+
+  return json({
+    ok: true,
+    mimeType: generated.mimeType,
+    imageBase64: generated.imageBase64,
+    caption: generated.caption,
+    aspectRatio: generated.aspectRatio,
+    remainingQuota,
+    dailyLimit: imageDailyLimit,
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -296,6 +492,12 @@ export default {
       let res: Response;
       if (method === "GET" && path === "/health") {
         res = json({ ok: true, service: "randooom-backend", ts: Date.now() });
+      } else if (method === "GET" && path === "/v1/ai/bot-info") {
+        res = await handleAiBotInfo(env);
+      } else if (method === "POST" && path === "/v1/ai/reply") {
+        res = await handleAiReply(request, env);
+      } else if (method === "POST" && path === "/v1/ai/image") {
+        res = await handleAiImage(request, env);
       } else if (method === "POST" && path === "/v1/auth/fcm") {
         res = await handleAuthFcm(request, env);
       } else if (method === "POST" && path === "/v1/auth/firebase-bind") {

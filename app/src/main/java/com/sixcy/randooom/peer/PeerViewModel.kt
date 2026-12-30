@@ -21,6 +21,9 @@ import com.sixcy.randooom.backend.RandooomBackend
 import com.sixcy.randooom.backend.PresenceSocketClient
 import com.sixcy.randooom.backend.RandomRoomSocketClient
 import com.google.firebase.messaging.FirebaseMessaging
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +46,7 @@ data class CallUiState(
     val peerId: String = "",
     val peerName: String = "",
     val isVideo: Boolean = false,
+    val direction: String = "outgoing", // outgoing | incoming
     val status: String = "idle", // idle,outgoing,incoming,connecting,connected,reconnecting,ended,failed
     val offerSdp: String? = null,
     val isMuted: Boolean = false,
@@ -97,6 +101,19 @@ data class ChatThreadMetadata(
 
 class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
+    private var privateMessageExpiryMs: Long = 0L
+    data class RandomMatchingPreferences(val language: String = "any", val topic: String = "any")
+    private val _randomMatchingPreferences = MutableStateFlow(RandomMatchingPreferences())
+    val randomMatchingPreferences: StateFlow<RandomMatchingPreferences> = _randomMatchingPreferences.asStateFlow()
+
+    fun setRandomMatchingPreferences(language: String, topic: String) {
+        _randomMatchingPreferences.value = RandomMatchingPreferences(language.trim().ifBlank { "any" }, topic.trim().ifBlank { "any" })
+    }
+
+    fun setPrivateMessageExpiry(durationMs: Long) {
+        privateMessageExpiryMs = durationMs.coerceAtLeast(0L)
+    }
+
     private companion object {
         // Tipe pesan yang termasuk kanal chat global (bukan DM/grup custom).
         val GLOBAL_CHAT_MESSAGE_TYPES = setOf("group", "image", "video", "ping", "reaction", "file", "audio")
@@ -143,6 +160,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private val _randomRoomUiState = MutableStateFlow(RandomRoomUiState())
     val randomRoomUiState: StateFlow<RandomRoomUiState> = _randomRoomUiState.asStateFlow()
     private var randomRoomLastSeq: Long = 0L
+    private var randomRoomLastSentAt: Long = 0L
+    private var randomRoomRecentMessages = ArrayDeque<String>()
 
     private val randomRoomSocketClient by lazy {
         RandomRoomSocketClient(backend = backend) { roomId, event ->
@@ -155,7 +174,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         _randomRoomUiState.update { it.copy(phase = "searching", statusText = "Mencari grup...", roomId = null, messages = emptyList(), members = emptyList(), typingUsers = emptyMap()) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val res = backend.joinRandomMatchmaking()
+                  val prefs = _randomMatchingPreferences.value
+                  val res = backend.joinRandomMatchmaking(org.json.JSONObject().apply {
+                      put("language", prefs.language)
+                      put("topic", prefs.topic)
+                  })
                 val status = res.optString("status")
                 val roomId = res.optString("roomId", "").ifBlank { null }
                 if (status == "matched" && roomId != null) {
@@ -195,6 +218,13 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val me = _currentUser.value ?: return
         val clean = text.trim()
         if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - randomRoomLastSentAt < 900L) return
+        val normalized = clean.lowercase()
+        while (randomRoomRecentMessages.size > 8) randomRoomRecentMessages.removeFirst()
+        if (randomRoomRecentMessages.count { it == normalized } >= 3) return
+        randomRoomLastSentAt = now
+        randomRoomRecentMessages.addLast(normalized)
         val clientMsgId = java.util.UUID.randomUUID().toString()
         val local = PeerMessage(
             id = clientMsgId,
@@ -210,6 +240,14 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             if (s.messages.any { it.id == clientMsgId }) s else s.copy(messages = (s.messages + local).takeLast(500))
         }
         randomRoomSocketClient.sendMessage(roomId, clientMsgId, clean)
+    }
+
+    fun reportAndBlockRandomRoomMember(userId: String, reason: String = "other") {
+        val clean = userId.trim().lowercase()
+        if (clean.isEmpty() || clean == activeAccountId().lowercase()) return
+        blockUser(clean)
+        _randomRoomUiState.update { state -> state.copy(members = state.members.filterNot { it.equals(clean, true) }) }
+        Log.i("PeerViewModel", "Random room member reported and blocked: $clean reason=$reason")
     }
 
     fun sendRandomRoomTyping(isTyping: Boolean) {
@@ -350,6 +388,14 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         if (me != null && normalizePubkeyHex(me.id) == pk) return me.photoBase64
         return (_peers.value.firstOrNull { normalizePubkeyHex(it.id) == pk } ?: cachedRemoteUsers.firstOrNull { normalizePubkeyHex(it.id) == pk })?.photoBase64
     }
+
+    // --- Feed adapters (minimal, read-only) ---
+    fun feedNostrClient(): com.sixcy.randooom.nostr.NostrNativeClient = nostrClient
+    fun feedSigner(): com.sixcy.randooom.nostr.NostrSignerManager = nostrSigner
+    fun feedOwnPubkey(): String = normalizePubkeyHex(_currentUser.value?.id.orEmpty()).ifBlank { runCatching { nostrSigner.pubKeyHex() }.getOrDefault("") }
+    fun feedFriendPubkeys(): Set<String> = cachedFriendIds.map { normalizePubkeyHex(it) }.filter { it.isNotBlank() }.toSet()
+    fun feedActiveFirebaseUid(): String = prefs.getString("firebase_active_uid", null)?.trim().orEmpty()
+    fun feedBackend(): RandooomBackend = backend
     private fun shortNpub(pubkeyHex: String): String {
         val pk = normalizePubkeyHex(pubkeyHex)
         val short = pk.take(6).ifBlank { "baru" }
@@ -520,6 +566,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     private val _callError = MutableStateFlow<String?>(null)
     val callError: StateFlow<String?> = _callError.asStateFlow()
 
+    private val _callHistory = MutableStateFlow<List<CallHistoryEntry>>(emptyList())
+    val callHistory: StateFlow<List<CallHistoryEntry>> = _callHistory.asStateFlow()
+
     private val _friendRequests = MutableStateFlow<List<String>>(emptyList())
     val friendRequests: StateFlow<List<String>> = _friendRequests.asStateFlow()
 
@@ -633,6 +682,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
         loadRegisteredAccounts()
         loadChatHistory()
+        restoreChatFromFirebase()
         loadChatGroups()
         loadGroupChatHistory()
         loadSession()
@@ -1487,9 +1537,51 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun saveFriendsCache(userId: String, friends: Set<String>) {
-        val key = "friends_${userId.trim().lowercase()}"
-        val arr = JSONArray(); friends.forEach { arr.put(it) }
+        val cleanUserId = userId.trim().lowercase()
+        val cleanFriends = friends.map { normalizePubkeyHex(it) }
+            .filter { it.isNotBlank() && it != cleanUserId }
+            .toSet()
+        val key = "friends_$cleanUserId"
+        val arr = JSONArray(); cleanFriends.forEach { arr.put(it) }
         prefs.edit().putString(key, arr.toString()).apply()
+        backupFriendsToFirebase(cleanUserId, cleanFriends)
+    }
+
+    private fun backupFriendsToFirebase(pubkey: String, friends: Set<String>) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                FirebaseFirestore.getInstance()
+                    .collection("users").document(uid)
+                    .collection("backups").document("friends")
+                    .set(mapOf(
+                        "pubkey" to pubkey,
+                        "friendPubkeys" to friends.toList(),
+                        "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+                    )).await()
+            }.onFailure { Log.w("FRIENDS_BACKUP", "Gagal backup daftar teman: ${it.message}") }
+        }
+    }
+
+    private fun restoreFriendsFromFirebase(pubkey: String) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val data = FirebaseFirestore.getInstance()
+                    .collection("users").document(uid)
+                    .collection("backups").document("friends")
+                    .get().await().data ?: return@runCatching
+                val backupPubkey = data["pubkey"] as? String ?: return@runCatching
+                if (!backupPubkey.equals(pubkey, ignoreCase = true)) return@runCatching
+                val remote = (data["friendPubkeys"] as? List<*>)?.mapNotNull { it as? String }
+                    ?.map { normalizePubkeyHex(it) }?.filter { it.isNotBlank() && it != pubkey }?.toSet()
+                    ?: emptySet()
+                if (remote.isEmpty()) return@runCatching
+                cachedFriendIds = cachedFriendIds + remote
+                saveFriendsCache(pubkey, cachedFriendIds)
+                withContext(Dispatchers.Main) { mergePeersAndFriends() }
+            }.onFailure { Log.w("FRIENDS_BACKUP", "Gagal restore daftar teman: ${it.message}") }
+        }
     }
 
     private fun loadFriendsCache(userId: String): Set<String> {
@@ -1545,9 +1637,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             photoBase64 = scopedPhoto
         )).copy(id = savedId, isOnline = true, photoBase64 = scopedPhoto)
         cachedFriendIds = loadFriendsCache(savedId)
+        restoreFriendsFromFirebase(savedId)
         _friendRequests.value = loadFriendRequests(savedId)
         _currentUser.value = user
         loadChatHistory()
+        restoreChatFromFirebase()
         runCatching { loadGroupChatHistory() }
         mergePeersAndFriends()
         filterGroupsForCurrentUser()
@@ -1742,7 +1836,53 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 .putStringSet(acctKey("archived_private_chats"), _archivedPrivateChats.value)
                 .putStringSet(acctKey("blocked_user_ids"), _blockedUserIds.value)
                 .apply()
+            backupChatToFirebase(groupArr.toString(), privateObj.toString(), metaObj.toString())
         } catch (_: Exception) { /* ignore */ }
+    }
+
+    private fun backupChatToFirebase(groupMessages: String, privateMessages: String, metadata: String) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                FirebaseFirestore.getInstance().collection("users").document(uid)
+                    .collection("backups").document("chat")
+                    .set(mapOf(
+                        "groupMessages" to groupMessages,
+                        "privateMessages" to privateMessages,
+                        "metadata" to metadata,
+                        "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+                    )).await()
+            }.onFailure { Log.w("CHAT_BACKUP", "Gagal backup chat: ${it.message}") }
+        }
+    }
+
+    private fun restoreChatFromFirebase() {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val data = FirebaseFirestore.getInstance().collection("users").document(uid)
+                    .collection("backups").document("chat").get().await().data ?: return@runCatching
+                val group = data["groupMessages"] as? String
+                val private = data["privateMessages"] as? String
+                if (group.isNullOrBlank() || private.isNullOrBlank()) return@runCatching
+                if (_groupMessages.value.isEmpty()) {
+                    val arr = JSONArray(group)
+                    _groupMessages.value = (0 until arr.length()).mapNotNull { PeerMessage.parseJson(arr.getString(it)) }.distinctBy { it.id }
+                }
+                if (_privateMessages.value.isEmpty()) {
+                    val obj = JSONObject(private)
+                    val restored = mutableMapOf<String, List<PeerMessage>>()
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val arr = obj.getJSONArray(key)
+                        restored[key] = (0 until arr.length()).mapNotNull { PeerMessage.parseJson(arr.getString(it)) }.distinctBy { it.id }
+                    }
+                    _privateMessages.value = restored
+                }
+                withContext(Dispatchers.Main) { saveChatHistory() }
+            }.onFailure { Log.w("CHAT_BACKUP", "Gagal restore chat: ${it.message}") }
+        }
     }
 
     private fun mergePeersAndFriends() {
@@ -1760,20 +1900,20 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 fullName = safeName,
                 username = safeUser,
                 isFriend = cachedFriendIds.contains(uid),
-                isOnline = u.isOnline || activeIds.contains(uid)
+                isOnline = u.isOnline
             )
         }
         for (existing in _peers.value) {
             val eid = existing.id.trim().lowercase()
             if (eid.isEmpty() || eid == myId || eid in blocked || byId.containsKey(eid)) continue
             if (activeIds.contains(eid) || cachedFriendIds.contains(eid)) {
-                byId[eid] = existing.copy(id = eid, isFriend = cachedFriendIds.contains(eid), isOnline = activeIds.contains(eid))
+                byId[eid] = existing.copy(id = eid, isFriend = cachedFriendIds.contains(eid))
             }
         }
         for (friendId in cachedFriendIds) {
             val fid = normalizePubkeyHex(friendId)
             if (fid.isEmpty() || fid == myId || fid in blocked || byId.containsKey(fid)) continue
-            byId[fid] = PeerUser(id = fid, username = "", fullName = shortNpub(fid), statusMessage = "Memuat profil...", isOnline = activeIds.contains(fid), isFriend = true)
+            byId[fid] = PeerUser(id = fid, username = "", fullName = shortNpub(fid), statusMessage = "Memuat profil...", isOnline = false, isFriend = true)
         }
         val merged = byId.values.sortedWith(
             compareByDescending<PeerUser> { activeIds.contains(normalizePubkeyHex(it.id)) }
@@ -1959,6 +2099,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                 // pastikan profil tetap terpublikasi
                 broadcastProfilePresence(true)
             }
+            restoreFriendsFromFirebase(existing.id)
             return
         }
 
@@ -1992,6 +2133,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
         _friendRequests.value = loadFriendRequests(pubkeyHex)
         loadChatHistory()
+        restoreChatFromFirebase()
         loadChatGroups()
         loadGroupChatHistory()
         initPeerEngineIfReady()
@@ -2119,6 +2261,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         com.sixcy.randooom.notif.ChatNotifications.setActiveAccount(pubKey)
         cacheAccount(user)
         cachedFriendIds = loadFriendsCache(pubKey)
+        restoreFriendsFromFirebase(pubKey)
         _friendRequests.value = loadFriendRequests(pubKey)
         _currentUser.value = user
         val existingCreated = prefs.getLong(acctKey("account_created_at", pubKey), 0L)
@@ -2128,6 +2271,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString("current_user_id", pubKey).putString(acctKey("current_username", pubKey), cleanUsername).putString(acctKey("current_fullname", pubKey), cleanFullName).apply()
         saveSession(pubKey)
         loadChatHistory()
+        restoreChatFromFirebase()
         runCatching { loadGroupChatHistory() }
         mergePeersAndFriends()
         filterGroupsForCurrentUser()
@@ -2147,8 +2291,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setOnlineStatus(online: Boolean) {
         val user = _currentUser.value ?: return
-        _currentUser.value = user.copy(isOnline = online)
-        if (online) {
+        val visibleOnline = online && prefs.getBoolean("privacy_show_online", true)
+        _currentUser.value = user.copy(isOnline = visibleOnline)
+        if (visibleOnline) {
             initPeerEngineIfReady()
             connectToOnlinePeers()
             startPresenceHeartbeatLoop()
@@ -2241,8 +2386,10 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { nostrClient.close(clearQueues = true) }
         Log.i("PRESENCE_LOGOUT", "[PRESENCE_LOGOUT] stopped listeners+heartbeat+nostr+calls+webrtc+backend old=${oldPubkey.take(8)}")
 
-        // 3) Clear local active credential/session and in-memory state (keep old account files isolated)
-        runCatching { nostrSigner.clearKeys() }
+        // 3) Clear only the active session. Keep the Nostr identity so the same
+        // account gets the same pubkey and can read its persisted friends cache
+        // after signing in again. Full reset still clears keys in
+        // clearAllApplicationDataAndReset().
         prefs.edit()
             .remove("current_user_id")
             .putLong(acctKey("notif_session_cutoff_ms", oldPubkey), System.currentTimeMillis())
@@ -2430,7 +2577,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     fun sendGlobalGroupPing() { sendGlobalGroupMessage(type = "ping", content = "CUY!!") }
 
     fun sendGlobalGroupMedia(type: String, content: String, caption: String = "") {
-        val cleanType = if (type == "video") "video" else "image"
+        val cleanType = when (type) {
+            "video" -> "video"
+            "audio" -> "audio"
+            else -> "image"
+        }
         val cleanContent = content.trim(); if (cleanContent.isEmpty()) return
         sendGlobalGroupMessage(type = cleanType, content = cleanContent)
     }
@@ -2703,7 +2854,8 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             _onlineError.value = "Grup tidak ditemukan. Coba buka ulang grup."
             return false
         }
-        val msg = PeerMessage(type = type, groupId = cleanGroupId, senderId = user.id, senderName = user.fullName, senderUsername = user.username, content = cleanContent, replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent)
+        val mentions = computeMentions(cleanContent)
+        val msg = PeerMessage(type = type, groupId = cleanGroupId, senderId = user.id, senderName = user.fullName, senderUsername = user.username, content = cleanContent, replyToId = replyToId, replyToName = replyToName, replyToContent = replyToContent, mentions = mentions)
         if (type == "image" || type == "video") {
             runCatching { MediaStorageHelper.getOrSaveLocalMediaUri(getApplication(), msg.id, type, cleanContent) }
         }
@@ -2733,6 +2885,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         if (cleanTarget.isEmpty() || cleanText.isEmpty()) return
         if (_blockedUserIds.value.contains(cleanTarget)) return
 
+        val mentions = computeMentions(cleanText)
         val msg = PeerMessage(
             type = "private",
             senderId = user.id,
@@ -2740,10 +2893,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             senderUsername = user.username,
             targetId = cleanTarget,
             content = cleanText,
+            expiresAt = privateMessageExpiryMs.takeIf { it > 0L }?.let { System.currentTimeMillis() + it } ?: 0L,
             msgStatus = "sent",
             replyToId = replyToId,
             replyToName = replyToName,
-            replyToContent = replyToContent
+            replyToContent = replyToContent,
+            mentions = mentions
         )
 
         val added = addPrivateMessage(cleanTarget, msg)
@@ -2760,6 +2915,68 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Answers an inline @randooomAI mention inside Global, Group, or Private chat locally.
+     * Never broadcasts private/E2EE conversation history or bot replies over public Nostr relays.
+     */
+    fun askAiInChat(
+        chatType: String, // "global" | "group" | "private"
+        targetId: String,
+        chatTitle: String,
+        question: String,
+        replyToId: String? = null,
+        replyToName: String? = null,
+        replyToContent: String? = null,
+        onFinished: (String?) -> Unit = {}
+    ) {
+        val myId = _currentUser.value?.id.orEmpty()
+        val recent = when (chatType) {
+            "global" -> _groupMessages.value
+            "group" -> _groupChatMessages.value[targetId.trim()].orEmpty()
+            "private" -> _privateMessages.value[targetId.trim().lowercase()].orEmpty()
+            else -> emptyList()
+        }
+        viewModelScope.launch {
+            val res = com.sixcy.randooom.ai.GeminiClient().answerChatMention(
+                chatTitle = chatTitle,
+                recentMessages = recent,
+                myUserId = myId,
+                myUserName = _currentUser.value?.fullName.orEmpty(),
+                question = question
+            )
+            res.onSuccess { answer ->
+                val msgType = if (chatType == "private") "private" else "group"
+                val aiMsg = PeerMessage(
+                    type = msgType,
+                    groupId = if (chatType == "group") targetId.trim() else PeerMessage.GLOBAL_GROUP_ID,
+                    senderId = com.sixcy.randooom.ui.AI_CHAT_SENDER_ID,
+                    senderName = "@${com.sixcy.randooom.ui.AI_MENTION_HANDLE}",
+                    senderUsername = com.sixcy.randooom.ui.AI_MENTION_HANDLE,
+                    targetId = if (chatType == "private") targetId.trim().lowercase() else null,
+                    content = answer,
+                    msgStatus = "read",
+                    replyToId = replyToId,
+                    replyToName = replyToName,
+                    replyToContent = replyToContent?.take(80)
+                )
+                when (chatType) {
+                    "global" -> {
+                        if (addGlobalGroupMessage(aiMsg)) saveChatHistory()
+                    }
+                    "group" -> {
+                        if (addGroupChatMessage(targetId.trim(), aiMsg)) saveGroupChatHistory()
+                    }
+                    "private" -> {
+                        if (addPrivateMessage(targetId.trim().lowercase(), aiMsg)) saveChatHistory()
+                    }
+                }
+                onFinished(null)
+            }.onFailure { err ->
+                onFinished(err.message ?: "Gagal meminta jawaban @randooomAI.")
+            }
+        }
+    }
+
 
     private fun outgoingMediaDir(): java.io.File {
         val dir = java.io.File(getApplication<android.app.Application>().filesDir, "accounts/" + activeAccountId() + "/media_outgoing")
@@ -2772,6 +2989,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             val ext = when {
                 type == "video" && content.startsWith("data:video/webm") -> ".webm"
                 type == "video" -> ".mp4"
+                type == "audio" -> ".3gp"
                 content.startsWith("data:image/png") -> ".png"
                 content.startsWith("data:image/webp") -> ".webp"
                 else -> if (type == "video") ".mp4" else ".jpg"
@@ -2794,6 +3012,9 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     } ?: return@runCatching null
                 }
                 content.startsWith("http://") || content.startsWith("https://") -> return@runCatching content
+                java.io.File(content).isFile -> {
+                    java.io.File(content).copyTo(out, overwrite = true)
+                }
                 else -> {
                     val bytes = android.util.Base64.decode(content, android.util.Base64.DEFAULT)
                     out.writeBytes(bytes)
@@ -2843,7 +3064,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val msg = (_groupMessages.value + _privateMessages.value.values.flatten() + _groupChatMessages.value.values.flatten())
             .firstOrNull { it.id == messageId } ?: return
         if (msg.senderId.trim().lowercase() != myId) return
-        if (msg.type != "image" && msg.type != "video") return
+        if (msg.type != "image" && msg.type != "video" && msg.type != "audio") return
         val state = msg.outgoingMediaState ?: return
         if (state != "FAILED_UPLOAD" && state != "FAILED_SEND") return
 
@@ -2887,10 +3108,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         val prepared = msg.copy(outgoingMediaState = "UPLOADING", mediaError = null)
         if (!insertIntoState()) return
         updateMessageById(prepared.id) { prepared }
-        saveChatHistory()
 
         viewModelScope.launch(Dispatchers.IO) {
             Log.i("MEDIA_UPLOAD", "[MEDIA_UPLOAD] start id=" + prepared.id.take(12) + " type=" + prepared.type + " epoch=" + capturedEpoch)
+            // Serialisasi riwayat dapat membawa Base64 foto yang besar. Jangan jalankan
+            // di thread UI karena dapat menahan Compose selama beberapa detik.
+            saveChatHistory()
             val localPath = persistOutgoingMediaFile(prepared.id, prepared.type, prepared.content)
             if (isStaleSession(capturedEpoch, capturedPk)) return@launch
             if (localPath.isNullOrBlank()) {
@@ -2917,7 +3140,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
     fun sendPrivateAttachment(targetPeerId: String, type: String, content: String) {
         val user = _currentUser.value ?: return
         val cleanTarget = targetPeerId.trim().lowercase()
-        val cleanType = if (type == "video") "video" else "image"
+        val cleanType = when (type.trim().lowercase()) {
+            "video" -> "video"
+            "audio" -> "audio"
+            else -> "image"
+        }
         val cleanContent = content.trim()
         if (cleanTarget.isEmpty() || cleanContent.isEmpty()) return
         val msg = PeerMessage(
@@ -3089,12 +3316,118 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun callHistoryFile(): java.io.File {
+        val dir = java.io.File(getApplication<android.app.Application>().filesDir, "accounts/" + activeAccountId())
+        if (!dir.exists()) dir.mkdirs()
+        return java.io.File(dir, "call_history.json")
+    }
+
+    fun loadCallHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val f = callHistoryFile()
+            if (!f.exists()) {
+                _callHistory.value = emptyList()
+                return@launch
+            }
+            val list = runCatching {
+                val arr = org.json.JSONArray(f.readText())
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        add(
+                            CallHistoryEntry(
+                                callId = o.optString("callId"),
+                                peerId = o.optString("peerId"),
+                                peerName = o.optString("peerName"),
+                                isVideo = o.optBoolean("isVideo", false),
+                                direction = o.optString("direction", "incoming"),
+                                status = o.optString("status", "missed"),
+                                timestamp = o.optLong("timestamp", 0L),
+                                durationSec = o.optLong("durationSec", 0L)
+                            )
+                        )
+                    }
+                }.sortedByDescending { it.timestamp }
+            }.getOrElse { emptyList() }
+            _callHistory.value = list
+        }
+    }
+
+    private fun persistCallHistory(list: List<CallHistoryEntry>) {
+        runCatching {
+            val arr = org.json.JSONArray()
+            list.take(200).forEach { e ->
+                arr.put(org.json.JSONObject().apply {
+                    put("callId", e.callId)
+                    put("peerId", e.peerId)
+                    put("peerName", e.peerName)
+                    put("isVideo", e.isVideo)
+                    put("direction", e.direction)
+                    put("status", e.status)
+                    put("timestamp", e.timestamp)
+                    put("durationSec", e.durationSec)
+                })
+            }
+            callHistoryFile().writeText(arr.toString())
+        }
+    }
+
+    private fun recordCallHistory(entry: CallHistoryEntry) {
+        if (entry.callId.isBlank()) return
+        val updated = buildList {
+            add(entry)
+            _callHistory.value.filterNot { it.callId == entry.callId && it.timestamp == entry.timestamp }.forEach { add(it) }
+        }.sortedByDescending { it.timestamp }.take(200)
+        _callHistory.value = updated
+        viewModelScope.launch(Dispatchers.IO) { persistCallHistory(updated) }
+    }
+
+    fun clearCallHistory() {
+        _callHistory.value = emptyList()
+        viewModelScope.launch(Dispatchers.IO) { runCatching { callHistoryFile().delete() } }
+    }
+
     private fun finishCall(status: String = "ended", error: String? = null) {
         stopCallUiEffects()
         runCatching { liveKitCallManager.disconnect() }
         runCatching { com.sixcy.randooom.telecom.TelecomHelper.endConnection() }
         val call = _activeCall.value
         val callId = call?.callId.orEmpty()
+
+        if (call != null && callId.isNotBlank()) {
+            val durationSec = if (call.connectedAt > 0L) {
+                ((System.currentTimeMillis() - call.connectedAt) / 1000L).coerceAtLeast(0L)
+            } else 0L
+            val histStatus = when {
+                status == "failed" -> "failed"
+                call.connectedAt > 0L -> "completed"
+                error == "Panggilan ditolak." -> "rejected"
+                error == "Panggilan tak terjawab." -> "missed"
+                error == "Panggilan dibatalkan." -> "cancelled"
+                error == "Sedang sibuk." -> "missed"
+                call.direction == "incoming" && (call.status == "incoming" || call.status == "connecting" || call.status == "ringing") -> "missed"
+                call.direction == "outgoing" && (call.status == "outgoing" || call.status == "ringing" || call.status == "connecting") -> "cancelled"
+                else -> "cancelled"
+            }
+            val peerName = call.peerName.ifBlank {
+                _peers.value.firstOrNull { it.id == call.peerId }?.fullName
+                    ?: _peers.value.firstOrNull { it.id == call.peerId }?.username
+                    ?: call.peerId.take(10)
+            }
+            recordCallHistory(
+                CallHistoryEntry(
+                    callId = callId,
+                    peerId = call.peerId,
+                    peerName = peerName,
+                    isVideo = call.isVideo,
+                    direction = call.direction,
+                    status = histStatus,
+                    timestamp = System.currentTimeMillis(),
+                    durationSec = durationSec
+                )
+            )
+        }
+
         if (callId.isNotBlank()) {
             _groupCall.update { cur -> if (cur?.callId == callId) null else cur }
         } else {
@@ -3139,6 +3472,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                             peerId = caller,
                             peerName = name,
                             isVideo = mode == "video",
+                            direction = "incoming",
                             status = "incoming",
                             isSpeakerOn = mode == "video",
                             isCameraOn = mode == "video"
@@ -3190,6 +3524,30 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             // incoming canceled before local UI attached
                             runCatching { com.sixcy.randooom.notif.ChatNotifications.cancelIncomingCallNotification(getApplication()) }
+                            if (!isCaller) {
+                                val peerId = caller
+                                val peerName = _peers.value.firstOrNull { it.id == peerId }?.fullName
+                                    ?: _peers.value.firstOrNull { it.id == peerId }?.username
+                                    ?: peerId.take(10)
+                                val histStatus = when (state) {
+                                    "REJECTED" -> "rejected"
+                                    "MISSED", "BUSY" -> "missed"
+                                    "CANCELLED" -> "missed"
+                                    else -> "missed"
+                                }
+                                recordCallHistory(
+                                    CallHistoryEntry(
+                                        callId = callId,
+                                        peerId = peerId,
+                                        peerName = peerName,
+                                        isVideo = mode == "video",
+                                        direction = "incoming",
+                                        status = histStatus,
+                                        timestamp = System.currentTimeMillis(),
+                                        durationSec = 0L
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -3198,6 +3556,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
             val upgrade = event.optString("event", "")
             if (upgrade == "UPGRADE_VIDEO" && _activeCall.value?.callId == callId) {
                 _activeCall.update { it?.copy(isVideo = true, isSpeakerOn = true) }
+                runCatching { liveKitCallManager.setSpeakerphone(true, isVideoCall = true) }
                 // Try to enable local camera if permission is already granted; otherwise remote video still shows.
                 val hasCam = androidx.core.content.ContextCompat.checkSelfPermission(getApplication(), android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (hasCam) {
@@ -3269,10 +3628,11 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                         peerId = callerPubkey,
                         peerName = if (kind == "group") (callerName.ifBlank { "Panggilan grup" }) else callerName.ifBlank { callerPubkey.take(10) },
                         isVideo = mode == "video",
+                        direction = prev?.direction ?: "incoming",
                         status = "connecting",
                         isSpeakerOn = mode == "video",
                         isCameraOn = mode == "video",
-                        startedAt = System.currentTimeMillis()
+                        startedAt = if ((prev?.startedAt ?: 0L) > 0L) prev!!.startedAt else System.currentTimeMillis()
                     )
                 }
                 liveKitCallManager.connect(
@@ -3365,6 +3725,7 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { backend.callAction(call.callId, "UPGRADE_VIDEO") }
             runCatching { liveKitCallManager.setCameraEnabled(true) }
+            runCatching { liveKitCallManager.setSpeakerphone(true, isVideoCall = true) }
             _activeCall.update { it?.copy(isVideo = true, isCameraOn = true, isSpeakerOn = true) }
             runCatching { com.sixcy.randooom.notif.CallForegroundService.start(getApplication(), call.callId, "video", "Video call aktif", "Terhubung ke LiveKit") }
         }
@@ -4013,12 +4374,12 @@ class PeerViewModel(application: Application) : AndroidViewModel(application) {
                     username = mergedUsername,
                     fullName = mergedName,
                     statusMessage = mergedStatus,
-                    isOnline = p.optBoolean("isOnline", existing?.isOnline ?: true),
+                    isOnline = p.optBoolean("isOnline", existing?.isOnline ?: false),
                     isFriend = cachedFriendIds.contains(pk),
                     photoBase64 = mergedPhoto
                 )
                 cachedRemoteUsers = cachedRemoteUsers.filterNot { normalizePubkeyHex(it.id) == pk } + user
-                if (p.optBoolean("isOnline", true)) _connectedPeerIds.update { it + pk } else _connectedPeerIds.update { it - pk }
+                if (!p.optBoolean("isOnline", false)) _connectedPeerIds.update { it - pk }
                 mergePeersAndFriends()
                 // ensure we also fetch authoritative kind 0 profile
                 requestKind0Profiles(listOf(pk))

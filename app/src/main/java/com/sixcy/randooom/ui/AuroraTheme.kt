@@ -27,12 +27,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -304,7 +307,8 @@ fun AuroraCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier
+            .shadow(8.dp, shape, ambientColor = AuroraColors.Bg0.copy(alpha = 0.28f), spotColor = AuroraColors.Bg0.copy(alpha = 0.28f)),
         shape = shape,
         color = AuroraColors.Glass,
         contentColor = AuroraColors.Ink,
@@ -501,7 +505,7 @@ fun AuroraMessageBubble(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Column {
-                if (mentionPubkeys.isNotEmpty() && text.contains("@")) {
+                if ((mentionPubkeys.isNotEmpty() || text.contains("@randooomai", ignoreCase = true)) && text.contains("@")) {
                     MentionText(
                         text = text,
                         mentions = mentionPubkeys,
@@ -535,11 +539,15 @@ fun AuroraMessageBubble(
                         )
                         if (isOutgoing) {
                             val tickColor = if (msgStatus == "read") Color.White else Color.White.copy(alpha = 0.75f)
-                            Text(
-                                text = if (msgStatus == "read" || msgStatus == "delivered") "✓✓" else "✓",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = tickColor
+                            Icon(
+                                imageVector = if (msgStatus == "read" || msgStatus == "delivered") Icons.Default.DoneAll else Icons.Default.Done,
+                                contentDescription = when (msgStatus) {
+                                    "read" -> "Dibaca"
+                                    "delivered" -> "Terkirim"
+                                    else -> "Terkirim"
+                                },
+                                tint = tickColor,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
@@ -638,22 +646,52 @@ fun RandooomAppTheme(
 
 @Composable
 fun FullScreenImageViewer(
-    imageBase64: String,
+    imageSource: String,
     onDismiss: () -> Unit,
     onSave: () -> Unit
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
-    val bitmap = remember(imageBase64) {
-        runCatching {
-            val base64 = imageBase64.substringAfter(",", "")
-            val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        }.getOrNull()
+    val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, imageSource) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                when {
+                    imageSource.startsWith("data:image") -> {
+                        val base64 = imageSource.substringAfter(",", "")
+                        val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                    imageSource.startsWith("content://") || imageSource.startsWith("file://") -> {
+                        context.contentResolver.openInputStream(android.net.Uri.parse(imageSource))?.use {
+                            android.graphics.BitmapFactory.decodeStream(it)
+                        }
+                    }
+                    imageSource.startsWith("http://") || imageSource.startsWith("https://") -> {
+                        val conn = (java.net.URL(imageSource).openConnection() as java.net.HttpURLConnection)
+                        try {
+                            conn.connectTimeout = 15000
+                            conn.readTimeout = 30000
+                            conn.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                    else -> {
+                        val f = java.io.File(imageSource)
+                        if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null
+                    }
+                }
+            }.getOrNull()
+        }
     }
 
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -672,9 +710,10 @@ fun FullScreenImageViewer(
             },
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
+        val bmp = bitmap
+        if (bmp != null) {
             androidx.compose.foundation.Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = bmp.asImageBitmap(),
                 contentDescription = "Full Image",
                 modifier = Modifier
                     .fillMaxSize()
@@ -723,5 +762,6 @@ fun FullScreenImageViewer(
                 )
             }
         }
+    }
     }
 }

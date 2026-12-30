@@ -31,7 +31,8 @@ fun MembersScreen(
     connectedPeerIds: Set<String> = emptySet(),
     onAddFriend: (String) -> Unit,
     onOpenPrivateChat: (PeerUser) -> Unit,
-    onUpdateStatus: (String) -> Unit
+    onUpdateStatus: (String) -> Unit,
+    feedContent: (@Composable () -> Unit)? = null,
 ) {
     var showStatusDialog by remember { mutableStateOf(false) }
     var newStatusText by remember { mutableStateOf(currentUser?.statusMessage ?: "") }
@@ -152,11 +153,25 @@ fun MembersScreen(
         )
     }
 
+    var subTab by remember { mutableStateOf(0) } // 0 = Daftar Users, 1 = Feed Publik
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
     ) {
+        if (feedContent != null) {
+            TabRow(selectedTabIndex = subTab, containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.primary) {
+                Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Daftar Users", fontWeight = FontWeight.SemiBold) })
+                Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Feed Publik", fontWeight = FontWeight.SemiBold) })
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        if (subTab == 1 && feedContent != null) {
+            feedContent()
+            return@Column
+        }
         // My Username & Status Card
         if (currentUser != null) {
             AuroraCard(

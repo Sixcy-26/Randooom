@@ -64,7 +64,8 @@ class RandooomKeepAliveService : Service() {
             .setContentText("Notifikasi chat aktif dan aplikasi tetap berjalan.")
             .setOngoing(true)
             .setContentIntent(pending)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

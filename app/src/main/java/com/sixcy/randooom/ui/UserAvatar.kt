@@ -12,7 +12,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,9 +41,16 @@ fun UserAvatar(
     contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
     onlineStatus: OnlineStatusState? = null
 ) {
-    val imageBitmap = remember(photoBase64) {
-        ProfilePhotoHelper.decodeBase64Avatar(photoBase64)
-    }
+    // Decode foto profil di worker thread. Daftar teman dapat menampilkan banyak
+    // avatar sekaligus dan decoding Base64 di main thread membuat tab macet.
+    val imageBitmap = produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+        initialValue = null,
+        key1 = photoBase64
+    ) {
+        value = withContext(Dispatchers.Default) {
+            ProfilePhotoHelper.decodeBase64Avatar(photoBase64)
+        }
+    }.value
 
     Box(
         modifier = modifier.size(size),

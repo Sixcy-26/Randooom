@@ -11,6 +11,13 @@ export interface Env {
   NIP98_ALLOWED_PUBKEYS?: string;
   ALLOWED_ORIGIN?: string;
   FIREBASE_PROJECT_ID?: string;
+  GEMINI_API_KEY?: string;
+  AI_BOT_NSEC?: string;
+  GEMINI_MODEL?: string;
+  GEMINI_IMAGE_MODEL?: string;
+  AI_DAILY_LIMIT_PER_USER?: string;
+  AI_IMAGE_DAILY_LIMIT_PER_USER?: string;
+  AI_MAX_INPUT_CHARS?: string;
 }
 
 export type Json = Record<string, unknown>;

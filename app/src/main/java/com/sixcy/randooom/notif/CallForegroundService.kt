@@ -69,13 +69,14 @@ class CallForegroundService : Service() {
             putExtra("mode", mode)
         }
         val pending = PendingIntent.getActivity(this, 3101, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(this, ChatNotifications.CHANNEL_SERVICE)
+        return NotificationCompat.Builder(this, ChatNotifications.CHANNEL_CALL_SERVICE)
             .setSmallIcon(R.drawable.app_logo)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(pending)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }

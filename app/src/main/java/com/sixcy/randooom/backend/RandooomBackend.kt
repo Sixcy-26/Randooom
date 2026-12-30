@@ -169,8 +169,8 @@ class RandooomBackend(
             .onFailure { Log.w(TAG, "registerFirebaseBinding failed: ${it.message}") }
     }
 
-    suspend fun joinRandomMatchmaking(): JSONObject {
-        return postJson("/v1/matchmaking/join", JSONObject())
+    suspend fun joinRandomMatchmaking(preferences: JSONObject = JSONObject()): JSONObject {
+        return postJson("/v1/matchmaking/join", preferences)
     }
 
     suspend fun initiateCall(callId: String, calleePubkeys: List<String>, mode: String, kind: String): JSONObject {
@@ -208,6 +208,183 @@ class RandooomBackend(
         val base = BackendConfig.requireWsUrl("/v1/ws/room/$cleanRoomId")
         val auth = authHeaderValueSync(base, "GET", null)
         return Request.Builder().url(base).header("Authorization", auth).build()
+    }
+
+    data class FeedAiReplyResponse(
+        val skipped: Boolean,
+        val eventId: String,
+        val pubkey: String,
+        val content: String,
+        val remainingQuota: Int?,
+        val eventJson: JSONObject?,
+        val acceptedRelays: List<String>
+    )
+
+    class BackendHttpException(val code: Int, override val message: String) : IOException(message)
+
+    suspend fun fetchAiBotInfo(): JSONObject? = withContext(Dispatchers.IO) {
+        val url = BackendConfig.safeHttpUrlOrNull("/v1/ai/bot-info") ?: return@withContext null
+        val req = Request.Builder().url(url).get().build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val text = resp.body?.string().orEmpty()
+                if (text.isBlank()) null else JSONObject(text)
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Calls POST /v1/ai/reply strictly authenticated with Firebase ID Token.
+     * Never sends user nsec, vault state, or NIP-98 fallback credentials.
+     */
+    suspend fun requestFeedAiReply(
+        rootEventId: String,
+        replyToEventId: String,
+        authorPubkey: String,
+        postContent: String,
+        commentContent: String,
+        relays: List<String>,
+        postImageDataUrl: String? = null
+    ): FeedAiReplyResponse = withContext(Dispatchers.IO) {
+        val url = BackendConfig.safeHttpUrlOrNull("/v1/ai/reply")
+            ?: throw BackendMisconfiguredException(BackendConfig.CONFIG_NOT_READY_MESSAGE)
+        val firebaseToken = runCatching { firebaseTokenProvider?.invoke() }.getOrNull()?.trim().orEmpty()
+            .ifBlank { cachedFirebaseIdToken.orEmpty() }
+        if (firebaseToken.isBlank()) {
+            throw BackendHttpException(401, "Sesi login Firebase tidak aktif. Silakan masuk ulang.")
+        }
+        cachedFirebaseIdToken = firebaseToken
+
+        val payload = JSONObject().apply {
+            put("rootEventId", rootEventId)
+            put("replyToEventId", replyToEventId)
+            put("authorPubkey", authorPubkey)
+            put("postContent", postContent.take(800))
+            put("commentContent", commentContent.take(500))
+            if (!postImageDataUrl.isNullOrBlank()) put("postImageDataUrl", postImageDataUrl)
+            if (relays.isNotEmpty()) put("relays", JSONArray(relays.take(8)))
+        }
+
+        val req = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .header("Authorization", "Bearer $firebaseToken")
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            val obj = runCatching { if (text.isBlank()) JSONObject() else JSONObject(text) }.getOrDefault(JSONObject())
+            if (!resp.isSuccessful) {
+                val friendly = obj.optString("error").trim().ifBlank {
+                    when (resp.code) {
+                        429 -> "Batas tanya @randooomAI harian kamu sudah tercapai (15/15). Coba lagi besok."
+                        401 -> "Sesi login tidak valid. Silakan masuk ulang."
+                        503 -> "Layanan @randooomAI belum siap. Coba lagi nanti."
+                        else -> "Gagal meminta balasan @randooomAI (HTTP ${resp.code})."
+                    }
+                }
+                throw BackendHttpException(resp.code, friendly)
+            }
+            val accepted = buildList {
+                val arr = obj.optJSONObject("broadcast")?.optJSONArray("accepted")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val r = arr.optString(i).trim()
+                        if (r.isNotEmpty()) add(r)
+                    }
+                }
+            }
+            val remaining = if (obj.has("remainingQuota") && !obj.isNull("remainingQuota")) {
+                obj.optInt("remainingQuota")
+            } else {
+                null
+            }
+            FeedAiReplyResponse(
+                skipped = obj.optBoolean("skipped", false),
+                eventId = obj.optString("eventId").trim(),
+                pubkey = obj.optString("pubkey").trim().lowercase(),
+                content = obj.optString("content").trim(),
+                remainingQuota = remaining,
+                eventJson = obj.optJSONObject("event"),
+                acceptedRelays = accepted
+            )
+        }
+    }
+
+    data class AiImageResponse(
+        val mimeType: String,
+        val imageBase64: String,
+        val dataUrl: String,
+        val caption: String,
+        val aspectRatio: String,
+        val remainingQuota: Int?,
+        val dailyLimit: Int?
+    )
+
+    /**
+     * Calls POST /v1/ai/image strictly authenticated with Firebase ID Token.
+     * Never sends user nsec or vault state.
+     */
+    suspend fun generateAiImage(
+        prompt: String,
+        aspectRatio: String = "1:1"
+    ): AiImageResponse = withContext(Dispatchers.IO) {
+        val url = BackendConfig.safeHttpUrlOrNull("/v1/ai/image")
+            ?: throw BackendMisconfiguredException(BackendConfig.CONFIG_NOT_READY_MESSAGE)
+        val firebaseToken = runCatching { firebaseTokenProvider?.invoke() }.getOrNull()?.trim().orEmpty()
+            .ifBlank { cachedFirebaseIdToken.orEmpty() }
+        if (firebaseToken.isBlank()) {
+            throw BackendHttpException(401, "Sesi login Firebase tidak aktif. Silakan masuk ulang.")
+        }
+        cachedFirebaseIdToken = firebaseToken
+
+        val payload = JSONObject().apply {
+            put("prompt", prompt.trim().take(500))
+            put("aspectRatio", aspectRatio.trim().ifBlank { "1:1" })
+        }
+
+        val req = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .header("Authorization", "Bearer $firebaseToken")
+            .build()
+
+        val imageHttpClient = client.newBuilder()
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
+
+        imageHttpClient.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            val obj = runCatching { if (text.isBlank()) JSONObject() else JSONObject(text) }.getOrDefault(JSONObject())
+            if (!resp.isSuccessful) {
+                val friendly = obj.optString("error").trim().ifBlank {
+                    when (resp.code) {
+                        429 -> "Batas buat gambar AI harian kamu sudah tercapai. Coba lagi besok."
+                        401 -> "Sesi login tidak valid. Silakan masuk ulang."
+                        503 -> "Layanan pembuat gambar AI belum siap. Coba lagi nanti."
+                        else -> "Gagal membuat gambar AI (HTTP ${resp.code})."
+                    }
+                }
+                throw BackendHttpException(resp.code, friendly)
+            }
+            val mimeType = obj.optString("mimeType", "image/png").trim().ifBlank { "image/png" }
+            val imageBase64 = obj.optString("imageBase64").replace("\\s+".toRegex(), "").trim()
+            if (imageBase64.isBlank()) {
+                throw IOException("AI tidak mengembalikan data gambar.")
+            }
+            val remaining = if (obj.has("remainingQuota") && !obj.isNull("remainingQuota")) obj.optInt("remainingQuota") else null
+            val limit = if (obj.has("dailyLimit") && !obj.isNull("dailyLimit")) obj.optInt("dailyLimit") else null
+            AiImageResponse(
+                mimeType = mimeType,
+                imageBase64 = imageBase64,
+                dataUrl = "data:$mimeType;base64,$imageBase64",
+                caption = obj.optString("caption").trim(),
+                aspectRatio = obj.optString("aspectRatio", aspectRatio).trim(),
+                remainingQuota = remaining,
+                dailyLimit = limit
+            )
+        }
     }
 
     fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket = wsClient.newWebSocket(request, listener)

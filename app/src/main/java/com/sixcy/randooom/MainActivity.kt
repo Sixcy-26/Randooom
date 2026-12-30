@@ -18,6 +18,10 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.Image
@@ -110,6 +114,8 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private val viewModel: PeerViewModel by viewModels()
+    private val feedViewModel: com.sixcy.randooom.feed.FeedViewModel by viewModels()
+    private val aiAssistantViewModel: com.sixcy.randooom.ai.AiAssistantViewModel by viewModels()
     private var isBiometricUnlocked by mutableStateOf(true)
 
     private val notifPermissionLauncher = registerForActivityResult(
@@ -222,8 +228,23 @@ class MainActivity : AppCompatActivity() {
         i.removeExtra("call_action")
     }
 
+    private fun hideSystemNavigationBar() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.hide(WindowInsetsCompat.Type.navigationBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemNavigationBar()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        hideSystemNavigationBar()
         ChatNotifications.ensureChannels(this)
         ensureNotificationPermissionAndStartService()
         ensureAppPermissions()
@@ -289,6 +310,7 @@ class MainActivity : AppCompatActivity() {
                         val privateMessagesMap by viewModel.filteredPrivateMessages.collectAsState()
                         val chatMetadata by viewModel.chatMetadata.collectAsState()
                         val archivedPrivateChatIds by viewModel.archivedPrivateChats.collectAsState()
+                        val callHistory by viewModel.callHistory.collectAsState()
                         val typingStatusMap by viewModel.typingStatus.collectAsState()
                         val isOnlineConnected by viewModel.isOnlineConnected.collectAsState()
                         val isP2pReady by viewModel.isP2pReady.collectAsState()
@@ -301,25 +323,29 @@ class MainActivity : AppCompatActivity() {
                         val groupCall: com.sixcy.randooom.peer.GroupCallUiState? = viewModel.groupCall.collectAsState().value
 
                         var profileSheetPubkey by remember { mutableStateOf<String?>(null) }
+                        var profileSheetHideNpub by remember { mutableStateOf(false) }
                         val profileSheetUser = profileSheetPubkey?.let { pk ->
                             val norm = pk.trim().lowercase()
                             if (currentUser?.id?.trim()?.lowercase() == norm) currentUser
                             else peers.firstOrNull { it.id.trim().lowercase() == norm } ?: com.sixcy.randooom.peer.PeerUser(id = norm, username = "", fullName = viewModel.resolveProfileName(norm), isFriend = false)
                         }
                         if (profileSheetPubkey != null) {
-                            val sheetStatus = profileSheetUser?.resolveOnlineState(isRelayConnected = isOnlineConnected) ?: com.sixcy.randooom.peer.OnlineStatusState.OFFLINE
+                            val resolvedSheetStatus = profileSheetUser?.resolveOnlineState(isRelayConnected = isOnlineConnected)
+                                ?: com.sixcy.randooom.peer.OnlineStatusState.OFFLINE
+                            val sheetStatus = resolvedSheetStatus
                             com.sixcy.randooom.ui.UserProfileSheet(
                                 user = profileSheetUser,
                                 myPubkey = currentUser?.id.orEmpty(),
                                 status = sheetStatus,
-                                onDismiss = { profileSheetPubkey = null },
+                                showNpub = !profileSheetHideNpub,
+                                onDismiss = { profileSheetPubkey = null; profileSheetHideNpub = false },
                                 onAddFriend = { id -> viewModel.addFriend(id) { _, _ -> } },
                                 onRemoveFriend = { id -> viewModel.deleteFriend(id, false) { _, _ -> } },
                                 onOpenDm = { id -> navController.navigate("private_chat/$id") },
                                 onOpenMyProfile = { navController.navigate("profile") }
                             )
                         }
-                        LaunchedEffect(currentUser?.id) { profileSheetPubkey = null }
+                        LaunchedEffect(currentUser?.id) { profileSheetPubkey = null; profileSheetHideNpub = false }
 
                         if (callError != null) {
                             CallErrorDialog(
@@ -482,7 +508,6 @@ class MainActivity : AppCompatActivity() {
                                             authLoading = false
                                             res.onSuccess { user ->
                                                 firebaseUser.value = user
-                                                viewModel.bindFirebaseSession(user.uid, name, email)
                                                 navController.navigate("main") { popUpTo("auth") { inclusive = true } }
                                             }.onFailure { e -> authError = FirebaseAuthManager.friendlyError(e) }
                                         }
@@ -495,7 +520,6 @@ class MainActivity : AppCompatActivity() {
                                             authLoading = false
                                             res.onSuccess { user ->
                                                 firebaseUser.value = user
-                                                viewModel.bindFirebaseSession(user.uid, user.displayName.orEmpty(), user.email.orEmpty())
                                                 navController.navigate("main") { popUpTo("auth") { inclusive = true } }
                                             }.onFailure { e -> authError = FirebaseAuthManager.friendlyError(e) }
                                         }
@@ -514,8 +538,10 @@ class MainActivity : AppCompatActivity() {
                                     groupChatMessages = groupChatMessages,
                                     peers = peers,
                                     privateMessages = privateMessagesMap,
+                                    feedViewModel = feedViewModel,
+                                    peerViewModel = viewModel,
                                     initialTab = initialTab,
-                                    onOpenProfile = { profileSheetPubkey = it },
+                                    onOpenProfile = { profileSheetPubkey = it; profileSheetHideNpub = true },
                                     mentionCandidates = peers.map { com.sixcy.randooom.ui.peerToMentionCandidate(it) },
                                     resolveNameOverride = { pk -> viewModel.resolveProfileName(pk) },
                                     resolveUsernameOverride = { pk -> viewModel.resolveProfileUsername(pk) },
@@ -541,6 +567,17 @@ class MainActivity : AppCompatActivity() {
                                     onClearGlobalChat = {
                                         viewModel.clearGlobalChat()
                                     },
+                                    onAskAiGlobal = { question, rName, rContent, onDone ->
+                                        viewModel.askAiInChat(
+                                            chatType = "global",
+                                            targetId = com.sixcy.randooom.peer.PeerMessage.GLOBAL_GROUP_ID,
+                                            chatTitle = "Randooom Chat Global",
+                                            question = question,
+                                            replyToName = rName,
+                                            replyToContent = rContent,
+                                            onFinished = onDone
+                                        )
+                                    },
                                     onCreateGroup = { name, members, onResult ->
                                         viewModel.createGroup(name, members, onResult)
                                     },
@@ -561,6 +598,9 @@ class MainActivity : AppCompatActivity() {
                                     onOpenSettings = {
                                         navController.navigate("settings")
                                     },
+                                    onOpenAiAssistant = {
+                                        navController.navigate("ai_assistant")
+                                    },
                                     onUpdateStatus = { status ->
                                         viewModel.updateStatusMessage(status)
                                     },
@@ -579,7 +619,10 @@ class MainActivity : AppCompatActivity() {
                                     onPinChat = { id, pin -> viewModel.pinPrivateChat(id, pin) },
                                     onArchiveChat = { id, archive -> viewModel.archivePrivateChat(id, archive) },
                                     onClearChat = { id -> viewModel.clearPrivateChat(id) },
-                                    onDeleteFriend = { id, alsoClear, cb -> viewModel.deleteFriend(id, alsoClear, cb) }
+                                    onDeleteFriend = { id, alsoClear, cb -> viewModel.deleteFriend(id, alsoClear, cb) },
+                                    callHistory = callHistory,
+                                    onLoadCallHistory = { viewModel.loadCallHistory() },
+                                    onClearCallHistory = { viewModel.clearCallHistory() }
                                 )
                             }
 
@@ -600,8 +643,10 @@ class MainActivity : AppCompatActivity() {
                                     onDelete = { seq, clientMsgId -> viewModel.deleteRandomRoomMessage(seq, clientMsgId) },
                                     onKick = { pk -> viewModel.kickRandomRoomMember(pk) },
                                     onBan = { pk -> viewModel.banRandomRoomMember(pk) },
+                                    onReportAndBlock = { pk -> viewModel.reportAndBlockRandomRoomMember(pk) },
                                     onReaction = { seq, emoji -> viewModel.reactRandomRoomMessage(seq, emoji) },
                                     onTypingChanged = { typing -> viewModel.sendRandomRoomTyping(typing) }
+                                    , onSetPreferences = { language, topic -> viewModel.setRandomMatchingPreferences(language, topic) }
                                 )
                             }
 
@@ -695,13 +740,33 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     onClearChat = {
                                         viewModel.clearGroupChat(groupId)
+                                    },
+                                    onAskAi = { question, rName, rContent, onDone ->
+                                        viewModel.askAiInChat(
+                                            chatType = "group",
+                                            targetId = groupId,
+                                            chatTitle = groupName ?: (group?.name ?: "Grup"),
+                                            question = question,
+                                            replyToName = rName,
+                                            replyToContent = rContent,
+                                            onFinished = onDone
+                                        )
                                     }
+                                )
+                            }
+
+                            composable("ai_assistant") {
+                                com.sixcy.randooom.ui.AiAssistantScreen(
+                                    viewModel = aiAssistantViewModel,
+                                    backend = viewModel.feedBackend(),
+                                    onBack = { navController.popBackStack() }
                                 )
                             }
 
                             composable("settings") {
                                 val blockedUsers = peers.filter { blockedUserIds.contains(it.id) } +
                                     blockedUserIds.filter { id -> peers.none { it.id == id } }.map { id -> com.sixcy.randooom.peer.PeerUser(id = id, username = id, fullName = id) }
+                                val feedBlocked by feedViewModel.blockedPubkeysFlow.collectAsState()
                                 val isDeletingEvents by viewModel.isDeletingEvents.collectAsState()
                                 val settingsScope = androidx.compose.runtime.rememberCoroutineScope()
                                 val fbUser = firebaseUser.value
@@ -717,6 +782,9 @@ class MainActivity : AppCompatActivity() {
                                     friends = peers.filter { it.isFriend },
                                     chatGroups = chatGroups,
                                     blockedUsers = blockedUsers,
+                                    feedBlockedPubkeys = feedBlocked.toList(),
+                                    onUnblockFeedUser = { pk -> feedViewModel.unblockPubkey(pk) },
+                                    resolveFeedName = { pk -> viewModel.resolveProfileName(pk) },
                                     onBack = { navController.popBackStack() },
                                     onUpdateFullName = { fullName ->
                                         viewModel.updateFullName(fullName)
@@ -793,6 +861,7 @@ class MainActivity : AppCompatActivity() {
                                     onRequestAppPermissions = {
                                         requestAppPermissions()
                                     },
+                                    onOnlineVisibilityChanged = { visible -> viewModel.setOnlineStatus(visible) },
                                     onUnblockUser = { userId -> viewModel.unblockUser(userId) },
                                     onCheckUpdate = { callback ->
                                         viewModel.checkGitHubUpdate(callback)
@@ -859,6 +928,7 @@ class MainActivity : AppCompatActivity() {
                                     onStartCall = { video ->
                                         ensureCallPermissions(video) { viewModel.startCall(friendId, video) }
                                     },
+                                    onSetDisappearingDuration = { duration -> viewModel.setPrivateMessageExpiry(duration) },
                                     onSendAttachment = { type, content ->
                                         viewModel.sendPrivateAttachment(friendId, type, content)
                                     },
@@ -871,6 +941,17 @@ class MainActivity : AppCompatActivity() {
                                     },
                                     onUnblockUser = {
                                         viewModel.unblockUser(friendId)
+                                    },
+                                    onAskAi = { question, rName, rContent, onDone ->
+                                        viewModel.askAiInChat(
+                                            chatType = "private",
+                                            targetId = friendId,
+                                            chatTitle = friend.fullName.ifBlank { friend.username.ifBlank { "Chat Pribadi" } },
+                                            question = question,
+                                            replyToName = rName,
+                                            replyToContent = rContent,
+                                            onFinished = onDone
+                                        )
                                     }
                                 )
                             }

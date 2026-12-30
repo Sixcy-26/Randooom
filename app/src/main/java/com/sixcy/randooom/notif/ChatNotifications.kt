@@ -32,14 +32,18 @@ import java.io.File
 import kotlin.math.max
 
 object ChatNotifications {
-    const val CHANNEL_SERVICE = "randooom_service"
+    const val CHANNEL_SERVICE = "randooom_service_status"
+    const val CHANNEL_CALL_SERVICE = "randooom_call_service"
+    private const val LEGACY_CHANNEL_SERVICE = "randooom_service"
     const val CHANNEL_UPDATES = "randooom_updates"
     const val CHANNEL_FRIEND_REQUESTS = "randooom_friend_requests"
+    const val CHANNEL_FEED = "randooom_feed_activity"
     const val SERVICE_NOTIF_ID = 1001
     const val UPDATE_NOTIF_ID = 2001
     const val CALL_NOTIF_ID = 3001
     const val FRIEND_REQUEST_NOTIF_ID = 4001
     const val UNREAD_NOTIF_ID = 4100
+    private const val FEED_NOTIF_BASE_ID = 5000
     private const val PREFS = "randooom_notif_prefs"
     private const val KEY_MUTE_PRIVATE = "mute_private"
     private const val KEY_MUTE_GROUP = "mute_group"
@@ -419,15 +423,7 @@ object ChatNotifications {
             nm.createNotificationChannel(channel)
         }
 
-        val service = NotificationChannel(
-            CHANNEL_SERVICE,
-            "Layanan Randooom 2.0",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Menjaga Randooom 2.0 tetap aktif"
-            setShowBadge(false)
-        }
-        nm.createNotificationChannel(service)
+        ensureServiceNotificationChannel(context)
 
         val updates = NotificationChannel(
             CHANNEL_UPDATES,
@@ -466,6 +462,60 @@ object ChatNotifications {
             enableVibration(true)
         }
         nm.createNotificationChannel(friendRequestsChannel)
+
+        val feedChannel = NotificationChannel(
+            CHANNEL_FEED,
+            "Aktivitas Feed",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Notifikasi saat ada yang menyukai atau mengomentari postingan kamu"
+            enableVibration(true)
+        }
+        nm.createNotificationChannel(feedChannel)
+    }
+
+    fun ensureServiceNotificationChannel(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // Hapus channel lama agar tidak tertinggal sebagai duplikat di Pengaturan HP.
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_SERVICE) }
+
+        val existing = nm.getNotificationChannel(CHANNEL_SERVICE)
+        if (existing == null) {
+            val service = NotificationChannel(
+                CHANNEL_SERVICE,
+                "Status Aplikasi Aktif",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "Menampilkan penanda bahwa aplikasi tetap aktif menerima pesan."
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+            }
+            nm.createNotificationChannel(service)
+        }
+
+        val callExisting = nm.getNotificationChannel(CHANNEL_CALL_SERVICE)
+        if (callExisting == null) {
+            val callService = NotificationChannel(
+                CHANNEL_CALL_SERVICE,
+                "Layanan Panggilan",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Menjaga panggilan tetap aktif saat sedang berlangsung."
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+            }
+            nm.createNotificationChannel(callService)
+        }
+    }
+
+    fun isServiceNotificationEnabled(context: Context): Boolean {
+        val globalEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (!globalEnabled) return false
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = nm.getNotificationChannel(CHANNEL_SERVICE)
+        return channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun canPost(context: Context): Boolean {
@@ -702,6 +752,45 @@ object ChatNotifications {
 
     fun cancelSummary(context: Context) {
         try { NotificationManagerCompat.from(context).cancel(UNREAD_NOTIF_ID) } catch (_: Exception) {}
+    }
+
+    @SuppressLint("MissingPermission")
+    fun showFeedActivityNotification(
+        context: Context,
+        targetPostId: String,
+        title: String,
+        body: String,
+        isComment: Boolean
+    ) {
+        ensureChannels(context)
+        if (!canPost(context)) return
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("nav_tab", 4)
+            putExtra("feed_post_id", targetPostId)
+            putExtra("feed_notif_type", if (isComment) "comment" else "like")
+        }
+        val notifId = FEED_NOTIF_BASE_ID + (targetPostId.hashCode() and 0x7fffffff) % 1000
+        val pending = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_FEED)
+            .setSmallIcon(R.drawable.app_logo)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setOnlyAlertOnce(true)
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
+        }
     }
 
     // Backward-compatible wrapper

@@ -13,6 +13,7 @@ data class PeerMessage(
     val groupId: String? = null,
     val content: String,
     val timestamp: Long = System.currentTimeMillis(),
+    val expiresAt: Long = 0L,
     val msgStatus: String = "sent", // "sent", "delivered", "read"
     val isTyping: Boolean = false,
     val replyToId: String? = null,
@@ -53,6 +54,7 @@ data class PeerMessage(
         }
         json.put("content", contentOut)
         json.put("timestamp", timestamp)
+        if (expiresAt > 0L) json.put("expiresAt", expiresAt)
         json.put("msgStatus", msgStatus)
         json.put("isTyping", isTyping)
         if (replyToId != null) json.put("replyToId", replyToId)
@@ -106,6 +108,7 @@ data class PeerMessage(
         }
         json.put("content", contentOut)
         json.put("timestamp", timestamp)
+        if (expiresAt > 0L) json.put("expiresAt", expiresAt)
         json.put("msgStatus", msgStatus)
         json.put("isTyping", isTyping)
         if (replyToId != null) json.put("replyToId", replyToId)
@@ -162,6 +165,7 @@ data class PeerMessage(
             "msgStatus" to msgStatus,
             "isTyping" to isTyping
         )
+        if (expiresAt > 0L) map["expiresAt"] = expiresAt
         if (targetId != null) map["targetId"] = targetId
         if (groupId != null) map["groupId"] = groupId
         if (replyToId != null) map["replyToId"] = replyToId
@@ -276,6 +280,7 @@ data class PeerMessage(
                     is Float -> ts.toLong()
                     else -> System.currentTimeMillis()
                 },
+                expiresAt = (data["expiresAt"] as? Number)?.toLong() ?: 0L,
                 msgStatus = data["msgStatus"] as? String ?: "sent",
                 isTyping = data["isTyping"] as? Boolean ?: false,
                 replyToId = data["replyToId"] as? String,
@@ -359,6 +364,7 @@ data class PeerMessage(
                     groupId = group,
                     content = decryptedContent,
                     timestamp = json.optLong("timestamp", System.currentTimeMillis()),
+                    expiresAt = json.optLong("expiresAt", 0L),
                     msgStatus = json.optString("msgStatus", "sent"),
                     isTyping = json.optBoolean("isTyping", false),
                     replyToId = if (json.has("replyToId") && !json.isNull("replyToId")) json.getString("replyToId") else null,

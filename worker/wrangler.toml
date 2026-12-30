@@ -7,6 +7,11 @@ compatibility_flags = ["nodejs_compat"]
 # Non-secret defaults. Override in wrangler.toml environment or dashboard as needed.
 ALLOWED_ORIGIN = "*"
 FIREBASE_PROJECT_ID = "randooom-41660"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
+AI_DAILY_LIMIT_PER_USER = "15"
+AI_IMAGE_DAILY_LIMIT_PER_USER = "5"
+AI_MAX_INPUT_CHARS = "500"
 
 [[durable_objects.bindings]]
 name = "USER_PRESENCE_DO"
@@ -42,3 +47,5 @@ new_sqlite_classes = ["FcmRegistryDO"]
 # - LIVEKIT_URL
 # - FCM_SERVICE_ACCOUNT_JSON   (full service account JSON string)
 # - NIP98_ALLOWED_PUBKEYS      (optional CSV allowlist; empty = allow any valid NIP-98 pubkey)
+# - GEMINI_API_KEY             (Google AI Studio / Gemini API key)
+# - AI_BOT_NSEC                (Nostr private key nsec1... atau 64-hex khusus bot @randooomAI)

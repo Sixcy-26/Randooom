@@ -29,6 +29,13 @@ export class FcmRegistryDO {
       updated_at INTEGER NOT NULL
     )`);
     this.sql(`CREATE INDEX IF NOT EXISTS idx_firebase_binding_pubkey ON firebase_binding(pubkey)`);
+    this.sql(`CREATE TABLE IF NOT EXISTS ai_daily_quota (
+      firebase_uid TEXT NOT NULL,
+      day_utc TEXT NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (firebase_uid, day_utc)
+    )`);
     this.initialized = true;
   }
 
@@ -46,7 +53,74 @@ export class FcmRegistryDO {
     if (request.method === "POST" && url.pathname === "/unbind") return this.unbind(request);
     if (request.method === "POST" && url.pathname === "/firebase-bind") return this.bindFirebase(request);
     if (request.method === "POST" && url.pathname === "/firebase-lookup") return this.lookupFirebase(request);
+    if (request.method === "POST" && url.pathname === "/ai-quota/consume") return this.consumeAiQuota(request);
+    if (request.method === "POST" && url.pathname === "/ai-quota/refund") return this.refundAiQuota(request);
     return err("Not found", 404);
+  }
+
+  private todayUtc(): string {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  private pruneOldAiQuota(currentDay: string) {
+    // Keep roughly last 2 days for audit safety; remove older rows.
+    const cutoffDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (cutoffDate < currentDay) {
+      this.sql(`DELETE FROM ai_daily_quota WHERE day_utc < ?`, cutoffDate);
+    }
+  }
+
+  private async consumeAiQuota(request: Request): Promise<Response> {
+    const body = await readJson<any>(request);
+    const uid = safeString(body.uid, 256).trim();
+    const bucket = safeString(body.bucket || "", 32).trim().toLowerCase();
+    const limitRaw = Number(body.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : (bucket === "image" ? 5 : 15);
+    if (!uid) return err("uid required", 400);
+
+    const quotaKey = bucket ? `${uid}:${bucket}` : uid;
+    const day = this.todayUtc();
+    this.pruneOldAiQuota(day);
+
+    const rows = [...this.sql(`SELECT count FROM ai_daily_quota WHERE firebase_uid = ? AND day_utc = ?`, quotaKey, day)];
+    const current = rows.length ? Number((rows[0] as any).count || 0) : 0;
+    if (current >= limit) {
+      const msg = bucket === "image"
+        ? `Batas buat gambar AI harian kamu sudah tercapai (${limit}/${limit}). Coba lagi besok.`
+        : `Batas tanya @randooomAI harian kamu sudah tercapai (${limit}/${limit}). Coba lagi besok.`;
+      return json({
+        ok: false,
+        limited: true,
+        used: current,
+        limit,
+        remaining: 0,
+        error: msg,
+      }, { status: 429 });
+    }
+
+    const next = current + 1;
+    this.sql(
+      `INSERT INTO ai_daily_quota(firebase_uid, day_utc, count, updated_at) VALUES(?,?,?,?)
+       ON CONFLICT(firebase_uid, day_utc) DO UPDATE SET count=excluded.count, updated_at=excluded.updated_at`,
+      quotaKey, day, next, nowMs()
+    );
+    return json({ ok: true, used: next, limit, remaining: Math.max(0, limit - next), day });
+  }
+
+  private async refundAiQuota(request: Request): Promise<Response> {
+    const body = await readJson<any>(request);
+    const uid = safeString(body.uid, 256).trim();
+    const bucket = safeString(body.bucket || "", 32).trim().toLowerCase();
+    const day = safeString(body.day || this.todayUtc(), 16).trim();
+    if (!uid) return err("uid required", 400);
+    const quotaKey = bucket ? `${uid}:${bucket}` : uid;
+    const rows = [...this.sql(`SELECT count FROM ai_daily_quota WHERE firebase_uid = ? AND day_utc = ?`, quotaKey, day)];
+    const current = rows.length ? Number((rows[0] as any).count || 0) : 0;
+    if (current > 0) {
+      const next = current - 1;
+      this.sql(`UPDATE ai_daily_quota SET count = ?, updated_at = ? WHERE firebase_uid = ? AND day_utc = ?`, next, nowMs(), quotaKey, day);
+    }
+    return json({ ok: true });
   }
 
   private async lookup(request: Request): Promise<Response> {

@@ -8,6 +8,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import com.sixcy.randooom.peer.PeerUser
 
+const val AI_CHAT_SENDER_ID = "randooom-ai-assistant"
+const val AI_MENTION_HANDLE = "randooomAI"
+
+val AI_MENTION_CANDIDATE = MentionCandidate(
+    pubkey = AI_CHAT_SENDER_ID,
+    displayName = "Randooom AI",
+    username = AI_MENTION_HANDLE
+)
+
+private val AI_CHAT_MENTION_REGEX = Regex("(?i)(^|\\s)@randooomai(\\b|$)")
+
+fun isAiChatMessage(senderId: String?): Boolean =
+    senderId?.trim().equals(AI_CHAT_SENDER_ID, ignoreCase = true)
+
+fun containsAiChatMention(text: String): Boolean =
+    AI_CHAT_MENTION_REGEX.containsMatchIn(text)
+
 data class MentionCandidate(val pubkey: String, val displayName: String, val username: String)
 
 fun normalizeMentionKey(pubkey: String): String = pubkey.trim().lowercase()
@@ -21,10 +38,14 @@ fun extractMentionPubkeys(text: String, candidates: List<MentionCandidate>): Lis
         if (!Regex("^[0-9a-f]{64}$").matches(pk)) continue
         val uname = c.username.trim().removePrefix("@").lowercase()
         val name = c.displayName.trim().lowercase()
-        val tokens = listOfNotNull(uname.takeIf { it.isNotBlank() }?.let { "@$it" }, name.takeIf { it.isNotBlank() && !it.contains(" ") }?.let { "@$it" })
+        val compact = name.replace(" ", "_")
+        val tokens = listOfNotNull(
+            uname.takeIf { it.isNotBlank() }?.let { "@$it" },
+            compact.takeIf { it.isNotBlank() && it.contains("_") }?.let { "@$it" },
+            name.takeIf { it.isNotBlank() && !it.contains(" ") }?.let { "@$it" }
+        )
         if (tokens.any { lower.contains(it) }) out.add(pk)
     }
-    // also support explicit @<shorthex> accidental? no
     return out.toList()
 }
 
@@ -35,9 +56,33 @@ fun activeMentionQuery(text: String): String? {
 }
 
 fun applyMentionCompletion(text: String, candidate: MentionCandidate): String {
-    val token = candidate.username.trim().removePrefix("@").ifBlank { candidate.displayName.trim().replace(" ", "_") }
+    val token = if (isAiChatMessage(candidate.pubkey)) {
+        AI_MENTION_HANDLE
+    } else {
+        candidate.username.trim().removePrefix("@").ifBlank { candidate.displayName.trim().replace(" ", "_") }
+    }
     val repl = "@$token "
     return Regex("(^|\\s)@([A-Za-z0-9_\\-]{0,32})$").replace(text) { mr -> mr.groupValues[1] + repl }
+}
+
+fun filterMentionSuggestions(
+    query: String?,
+    candidates: List<MentionCandidate>,
+    includeAi: Boolean = true,
+    limit: Int = 6
+): List<MentionCandidate> {
+    if (query == null) return emptyList()
+    val q = query.trim().lowercase()
+    val pool = if (includeAi) {
+        listOf(AI_MENTION_CANDIDATE) + candidates.filterNot { isAiChatMessage(it.pubkey) }
+    } else {
+        candidates
+    }
+    return pool.filter { c ->
+        val uname = c.username.trim().removePrefix("@").lowercase()
+        val name = c.displayName.trim().lowercase()
+        q.isEmpty() || uname.contains(q) || name.contains(q) || name.replace(" ", "_").contains(q)
+    }.distinctBy { normalizeMentionKey(it.pubkey) }.take(limit)
 }
 
 fun buildMentionAnnotatedText(
@@ -56,6 +101,9 @@ fun buildMentionAnnotatedText(
         if (compact.isNotBlank()) mentionTokens["@$compact".lowercase()] = pk
         if (dname.isNotBlank() && !dname.contains(" ")) mentionTokens["@$dname".lowercase()] = pk
     }
+    // Always highlight @randooomAI in chat bubbles
+    mentionTokens["@${AI_MENTION_HANDLE.lowercase()}"] = AI_CHAT_SENDER_ID
+
     if (mentionTokens.isEmpty()) return AnnotatedString(text)
     val regex = Regex("(^|\\s)(@[A-Za-z0-9_\\-]+)")
     return buildAnnotatedString {
@@ -68,9 +116,13 @@ fun buildMentionAnnotatedText(
             val token = text.substring(start, end)
             val pk = mentionTokens[token.lowercase()]
             if (pk != null) {
-                pushStringAnnotation(tag = "mention", annotation = pk)
-                withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold)) { append(token) }
-                pop()
+                if (!isAiChatMessage(pk)) {
+                    pushStringAnnotation(tag = "mention", annotation = pk)
+                    withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold)) { append(token) }
+                    pop()
+                } else {
+                    withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.Bold)) { append(token) }
+                }
             } else {
                 append(token)
             }

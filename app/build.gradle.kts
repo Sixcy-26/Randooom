@@ -32,8 +32,8 @@ android {
         applicationId = "com.sixcy.randooom2"
         minSdk = 26
         targetSdk = 37
-        versionCode = 32
-        versionName = "2.3.6"
+        versionCode = 37
+        versionName = "2.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -43,12 +43,19 @@ android {
         val backendBaseUrl = localProp("BACKEND_BASE_URL", "")
         val backendWsUrl = localProp("BACKEND_WS_URL", "")
         val livekitUrl = localProp("LIVEKIT_URL", "")
+        val geminiApiKey = localProp("GEMINI_API_KEY", "")
+        val geminiModel = localProp("GEMINI_MODEL", "gemini-3.1-flash-lite").ifBlank { "gemini-3.1-flash-lite" }
         if (backendBaseUrl.isBlank() || backendWsUrl.isBlank() || livekitUrl.isBlank()) {
             logger.warn("Randooom: BACKEND_BASE_URL/BACKEND_WS_URL/LIVEKIT_URL belum diset di local.properties. Build akan memakai nilai kosong (fitur backend/call butuh konfigurasi).")
+        }
+        if (geminiApiKey.isBlank()) {
+            logger.warn("Randooom: GEMINI_API_KEY belum diset di local.properties. Fitur AI akan menampilkan pesan konfigurasi sampai key ditambahkan.")
         }
         buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")
         buildConfigField("String", "BACKEND_WS_URL", "\"$backendWsUrl\"")
         buildConfigField("String", "LIVEKIT_URL", "\"$livekitUrl\"")
+        buildConfigField("String", "GEMINI_API_KEY", "\"${geminiApiKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        buildConfigField("String", "GEMINI_MODEL", "\"${geminiModel.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     }
 
     testOptions {

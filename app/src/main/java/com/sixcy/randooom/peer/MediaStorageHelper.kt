@@ -217,9 +217,13 @@ object MediaStorageHelper {
             }
             content.startsWith("content://") || content.startsWith("file://") -> {
                 val srcUri = Uri.parse(content)
-                context.contentResolver.openInputStream(srcUri)?.use { input ->
-                    FileOutputStream(outFile).use { output -> input.copyTo(output); output.flush() }
-                } ?: throw IllegalStateException("Tidak bisa membuka sumber media")
+                try {
+                    context.contentResolver.openInputStream(srcUri)?.use { input ->
+                        FileOutputStream(outFile).use { output -> input.copyTo(output); output.flush() }
+                    } ?: throw IllegalStateException("Tidak bisa membuka sumber media")
+                } catch (se: SecurityException) {
+                    throw IllegalStateException("Izin akses media sudah tidak berlaku. Buka ulang media dari sumbernya.", se)
+                }
             }
             content.startsWith("http://") || content.startsWith("https://") -> {
                 downloadHttpToFile(content, outFile)
@@ -391,7 +395,14 @@ object MediaStorageHelper {
     private fun decodeToBytes(context: Context, content: String): ByteArray? {
         return when {
             content.startsWith("data:") -> Base64.decode(content.substringAfter(","), Base64.DEFAULT)
-            content.startsWith("content://") || content.startsWith("file://") -> context.contentResolver.openInputStream(Uri.parse(content))?.use { it.readBytes() }
+            content.startsWith("content://") || content.startsWith("file://") -> {
+                try {
+                    context.contentResolver.openInputStream(Uri.parse(content))?.use { it.readBytes() }
+                } catch (_: SecurityException) {
+                    Log.w(TAG, "[MEDIA_FLOW] permission denied reading content uri")
+                    null
+                }
+            }
             content.startsWith("http://") || content.startsWith("https://") -> {
                 val tmp = File.createTempFile("dl", ".bin", context.cacheDir)
                 try { downloadHttpToFile(content, tmp); tmp.readBytes() } finally { tmp.delete() }
@@ -407,8 +418,12 @@ object MediaStorageHelper {
                 output.write(bytes); output.flush()
             }
             content.startsWith("content://") || content.startsWith("file://") -> {
-                context.contentResolver.openInputStream(Uri.parse(content))?.use { input -> input.copyTo(output); output.flush() }
-                    ?: throw IllegalStateException("Tidak bisa membuka sumber media")
+                try {
+                    context.contentResolver.openInputStream(Uri.parse(content))?.use { input -> input.copyTo(output); output.flush() }
+                        ?: throw IllegalStateException("Tidak bisa membuka sumber media")
+                } catch (se: SecurityException) {
+                    throw IllegalStateException("Izin akses media sudah tidak berlaku. Buka ulang media dari sumbernya.", se)
+                }
             }
             content.startsWith("http://") || content.startsWith("https://") -> {
                 var conn: HttpURLConnection? = null

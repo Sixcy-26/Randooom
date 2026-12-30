@@ -1,5 +1,77 @@
 ﻿# Changelog Randooom
 
+## v2.4.1 (Keamanan Chat, Pesan Sementara, dan Voice Message)
+
+- Bump versi rilis ke `2.4.1` (versionCode 37).
+- **Keamanan Random Chat:** tambah aksi `Laporkan & blokir` serta pembatasan spam.
+- **Pencarian pesan:** tambah pencarian pada chat pribadi berdasarkan isi, pengirim, dan balasan.
+- **Pesan sementara:** tambah expiry message 24 jam pada format lokal, wire, dan backup.
+- **Random matching:** tambah parameter preferensi bahasa dan topik saat matchmaking.
+- **Voice message:** tambah perekaman M4A/AAC, permission mikrofon, pengiriman audio, dan kontrol play/stop.
+- **Friend request:** sinkronisasi request, accept/reject, cache teman, dan koneksi peer diperbarui.
+- **Presence online/offline:** membuka chat atau tersambung ke peer tidak lagi memalsukan status menjadi Online; status hanya mengikuti presence aktif dan heartbeat yang valid.
+- **Daftar teman & profil:** user baru/placeholder memiliki status Offline secara default dan status Offline tetap dipertahankan saat profil belum menerima presence terbaru.
+- **Uji perangkat:** APK debug berhasil dibangun dan dipasang pada Xiaomi Redmi Note 8 untuk verifikasi status presence.
+
+## v2.4.0 (Fitur AI Randooom & Asisten Publik @randooomAI)
+
+- Bump versi rilis ke `2.4.0` (versionCode 36).
+- **Asisten Chat AI (`Randooom AI`):**
+  - Tambah layar obrolan multi-turn **Randooom AI** yang bisa diakses dari tombol ikon ✨ di header utama (`MainScreen`), lengkap dengan prompt pembuka cepat, indikator mengetik, salin jawaban, dan hapus riwayat sesi.
+  - Tambah mode **Buat Gambar** (`POST /v1/ai/image` via Cloudflare Worker dengan kuota harian terpisah **5 gambar/hari per pengguna**), pilihan rasio (`1:1`, `4:3`, `3:4`, `16:9`, `9:16`), preview inline + zoom fullscreen, dan simpan ke Galeri (`Pictures/Randooom`).
+  - Header **Randooom AI** tampil bersih tanpa label teknis nama model agar lebih ramah pengguna.
+- **Asisten AI Publik `@randooomAI` di Feed (via Cloudflare Worker):**
+  - Endpoint baru `POST /v1/ai/reply` dan `GET /v1/ai/bot-info` di Worker `randooom-backend` dengan autentikasi Firebase ID Token, secret API key & `AI_BOT_NSEC` di Wrangler, dan kuota harian **15 permintaan/hari per pengguna** via Durable Object SQLite (`FcmRegistryDO`).
+  - Penandatanganan event Nostr `kind 1` ber-tag `["client","randooom-ai"]` beserta broadcast relay dan fallback broadcast dari sisi klien.
+  - Dukungan **membaca postingan foto** (`inlineData` untuk JPEG/PNG/WebP maks `140.000` karakter data URL) saat pengguna me-mention `@randooomAI` di komentar postingan foto.
+  - Pinning anti-spoofing `FeedProtocol.AI_BOT_PUBKEY` yang disinkronkan dengan `/v1/ai/bot-info`, lencana **`AI`** warna navy/ice-blue di komentar Feed, serta indikator `"@randooomAI sedang menulis balasan..."`.
+- **Mention `@nama` & Tanya `@randooomAI` di Chat:**
+  - Tambah dukungan tag teman `@nama` dan panggil `@randooomAI` di **Chat Global**, **Chat Grup**, dan **Chat Pribadi** (saran otomatis saat mengetik `@`, sorotan mention, badge **`AI`**, serta indikator `"@randooomAI sedang menjawab..."`).
+  - Balasan `@randooomAI` di ruang chat disimpan secara lokal tanpa mengirim isi chat privat/grup ke relay Nostr publik.
+- **Ringkasan Chat, Saran Balasan Cepat, & Bantu Tulis Feed:**
+  - Tambah **Ringkas Chat (AI)** dan **Saran Balasan (AI)** di Chat Privat, Chat Grup, dan Chat Global (`SmartReplyRow` + `ChatSummaryDialog`).
+  - Perbaikan filter tipe pesan pada pemformat transkrip AI agar menerima pesan `group`, `private`, dan `chat` (sebelumnya hanya `text` sehingga memunculkan pesan "Belum ada pesan teks yang bisa diringkas.").
+  - Tambah `FeedAiAssistBar` di composer Feed dengan mode **Buatkan**, **Poles**, **Santai**, dan **Singkat** (dibatasi maks 500 karakter).
+- **UI/Inset Feed:**
+  - Tambah padding bawah pada kolom input balasan di `FeedDetailSheet` agar counter `0/500` tidak terpotong di atas keyboard.
+
+## v2.3.9 (Perbaikan Inset Chat, Media Picker, dan Navigasi)
+
+- Bump versi rilis ke `2.3.9` (versionCode 35).
+- **Chat UI/inset:**
+  - Perbaikan bar input chat privat yang tenggelam saat keyboard muncul (edge-to-edge + `imePadding`/`consumeWindowInsets`).
+  - Audit inset `GroupChatScreen`: root grup mengikuti padding Scaffold `MainScreen` (tanpa double `statusBarsPadding`), daftar pesan tetap `weight(1f)`, dan input/Ping (`CUY!!`) tetap aman saat keyboard terbuka/tertutup.
+- **Navigasi sistem:** bar navigasi HP disembunyikan saat aplikasi dibuka (immersive mode, navigation bar only; status bar tetap).
+- **Media (ACTION_OPEN_DOCUMENT / URI permission):**
+  - `ChatMediaPreparer` menyalin media picker `content://` ke subfolder internal `context.filesDir/chat_media` (stream `.use {}`, aman untuk `SecurityException`/`IOException`), menghindari duplikasi file yang sudah berada di `filesDir`, dan tidak menyimpan URI picker mentah.
+  - `MediaStorageHelper` menangani `SecurityException` saat baca `content://`/`file://` dengan pesan aman (tanpa crash).
+  - `resolveMediaSource()` (Private/Group chat) tidak membuang semua `content://`; URI `content://` hanya di-skip/fallback ke `uploadedUrl`/sumber lain jika tidak bisa dibaca atau izinnya hilang.
+
+## v2.3.8 (Feed Anti-Spam, Notifikasi Feed, Perbaikan Login)
+
+- Bump versi rilis ke `2.3.8` (versionCode 34).
+- **Feed:**
+  - Foto feed bisa dibuka full view + zoom (viewer dialog) dan kompresi foto feed diperkecil agar lebih aman untuk limit relay.
+  - Tambah sub-tab **Postingan Saya** di tab **Profil** untuk melihat semua postingan milik akun sendiri.
+  - Anti-spam komentar: parser feed mewajibkan tag `["client","randooom2"]` untuk post/balasan Randooom, menolak mention/relasi e-tag ambigu, dan menghitung `replyCount` dari balasan valid terdedupe (bukan spam/duplikat/balasan terhapus/akun diblokir).
+- **Notifikasi feed:** tray notification terpisah untuk like/komentar baru pada postingan sendiri (event realtime, anti-spam replay singkat).
+- **Auth/login:** perbaikan hang "Menyiapkan akunmu..." saat login/daftar (timeout + fallback cek cadangan Firestore) agar tidak mutar terus; bind sesi saat register tidak dipanggil ganda.
+- **Chat UI:** ikon status centang terkirim/dibaca diganti icon Material (bukan teks).
+
+## v2.3.7 (Feed MVP, Perbaikan Notifikasi/Call/Media)
+
+- Bump versi rilis ke `2.3.7` (versionCode 33).
+- **Feed (MVP, Nostr publik):**
+  - Tambah sub-tab **Feed Publik** di tab **Users** dan **Feed Teman** di tab **Teman** (tanpa tab bottom nav baru).
+  - Postingan teks (maks 500 karakter), balasan 1 level, suka/batal suka, hapus postingan/balasan sendiri, lapor + blokir pengguna, daftar buka blokir di Setelan.
+  - Cache lokal feed per akun Firebase (tanpa migrasi Room), subscription relay lifecycle-aware (aktif saat sub-tab feed tampil).
+  - Hardening: verifikasi `event.id` + tanda tangan Schnorr (Quartz) untuk event feed kind 1/5/7, filter `#t=randooom2-feed` pada query/subscription teman, rekonstruksi like mempertimbangkan delete kind 5 atas like, reset state feed saat logout/UID kosong.
+- **Notifikasi layanan:** sakelar "Tampilkan penanda aplikasi aktif" (channel service terpisah `randooom_service_status`) agar bisa disembunyikan dari pengaturan sistem tanpa mematikan chat/panggilan/FGS.
+- **Panggilan:** perbaikan routing audio call/video call (LiveKit audio handler) dan pemisahan channel notifikasi layanan panggilan.
+- **Chat:** tombol hapus chat global dikembalikan; ikon Ping global diganti petir; tab Riwayat Panggilan ditambah di layar Teman.
+- **Media:** perbaikan buka/simpan foto & pemutaran video saat sumber media berupa path lokal/URL/content URI (bukan hanya data base64).
+- **Profil/UI:** sembunyikan tampilan username di profil & setelan, serta sembunyikan npub saat buka profil dari Global Chat.
+
 ## v2.3.6 (Patch Audit: Key Grup, Tahan Kehilangan Ciphertext)
 
 - Bump versi rilis ke `2.3.6` (versionCode 32).

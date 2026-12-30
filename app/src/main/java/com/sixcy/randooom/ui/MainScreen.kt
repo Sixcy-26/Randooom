@@ -1,4 +1,4 @@
-﻿package com.sixcy.randooom.ui
+package com.sixcy.randooom.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -12,12 +12,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -265,26 +267,43 @@ fun MainScreen(
     onAddFriend: (String) -> Unit,
     onOpenPrivateChat: (PeerUser) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAiAssistant: () -> Unit = {},
     onUpdateStatus: (String) -> Unit,
     onLogout: () -> Unit,
     onClearGlobalChat: () -> Unit = {},
     onRetryGlobalMedia: (String) -> Unit = {},
+    onAskAiGlobal: ((String, String?, String?, (String?) -> Unit) -> Unit)? = null,
     archivedPrivateChatIds: Set<String> = emptySet(),
     chatMetadata: Map<String, ChatThreadMetadata> = emptyMap(),
     onPinChat: (String, Boolean) -> Unit = { _, _ -> },
     onArchiveChat: (String, Boolean) -> Unit = { _, _ -> },
     onClearChat: (String) -> Unit = {},
     onDeleteFriend: (String, Boolean, (Boolean, String?) -> Unit) -> Unit = { _, _, _ -> },
+    callHistory: List<com.sixcy.randooom.peer.CallHistoryEntry> = emptyList(),
+    onLoadCallHistory: () -> Unit = {},
+    onClearCallHistory: () -> Unit = {},
     onOpenProfile: (String) -> Unit = {},
     mentionCandidates: List<MentionCandidate> = emptyList(),
     initialTab: Int = 2,
     resolveNameOverride: ((String) -> String)? = null,
     resolveUsernameOverride: ((String) -> String)? = null,
     resolvePhotoOverride: ((String) -> String?)? = null,
+    feedViewModel: com.sixcy.randooom.feed.FeedViewModel? = null,
+    peerViewModel: com.sixcy.randooom.peer.PeerViewModel? = null,
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(initialTab) }
     val friends = peers.filter { it.isFriend }
     val snackbarHostState = remember { SnackbarHostState() }
+    val publicFeedState by (feedViewModel?.publicState ?: kotlinx.coroutines.flow.MutableStateFlow(com.sixcy.randooom.feed.FeedUiState())).collectAsState()
+    val friendsFeedState by (feedViewModel?.friendsState ?: kotlinx.coroutines.flow.MutableStateFlow(com.sixcy.randooom.feed.FeedUiState())).collectAsState()
+    val mineFeedState by (feedViewModel?.mineState ?: kotlinx.coroutines.flow.MutableStateFlow(com.sixcy.randooom.feed.FeedUiState())).collectAsState()
+
+    LaunchedEffect(feedViewModel, peerViewModel, currentUser?.id) {
+        if (feedViewModel != null && peerViewModel != null) {
+            feedViewModel.bind(peerViewModel)
+            feedViewModel.onAccountMaybeChanged(peerViewModel)
+        }
+    }
 
     LaunchedEffect(onlineError) {
         if (!onlineError.isNullOrBlank()) {
@@ -353,6 +372,13 @@ fun MainScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenAiAssistant) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = "Randooom AI",
+                            tint = if (LocalThemePalette.current.hasGradients) AuroraColors.Cyan else AuroraColors.HeaderInk
+                        )
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Default.Settings,
@@ -394,7 +420,56 @@ fun MainScreen(
                     connectedPeerIds = connectedPeerIds,
                     onAddFriend = onAddFriend,
                     onOpenPrivateChat = onOpenPrivateChat,
-                    onUpdateStatus = onUpdateStatus
+                    onUpdateStatus = onUpdateStatus,
+                    feedContent = if (feedViewModel != null && peerViewModel != null) {
+                        {
+                            val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                            DisposableEffect(lifecycleOwner, feedViewModel) {
+                                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                    when (event) {
+                                        androidx.lifecycle.Lifecycle.Event.ON_START -> feedViewModel.startPublic()
+                                        androidx.lifecycle.Lifecycle.Event.ON_STOP -> feedViewModel.stopPublic()
+                                        else -> Unit
+                                    }
+                                }
+                                lifecycleOwner.lifecycle.addObserver(observer)
+                                if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                                    feedViewModel.startPublic()
+                                }
+                                onDispose {
+                                    lifecycleOwner.lifecycle.removeObserver(observer)
+                                    feedViewModel.stopPublic()
+                                }
+                            }
+                            com.sixcy.randooom.feed.FeedContent(
+                                filter = com.sixcy.randooom.feed.FeedFilter.PUBLIC,
+                                state = publicFeedState,
+                                myPubkey = peerViewModel.feedOwnPubkey(),
+                                onRefresh = { feedViewModel.refreshPublic() },
+                                onLoadMore = { feedViewModel.loadMore(com.sixcy.randooom.feed.FeedFilter.PUBLIC) },
+                                onOpenComposer = { feedViewModel.openComposer(com.sixcy.randooom.feed.FeedFilter.PUBLIC) },
+                                onCloseComposer = { feedViewModel.closeComposer(com.sixcy.randooom.feed.FeedFilter.PUBLIC) },
+                                onComposerTextChange = { feedViewModel.setComposerText(com.sixcy.randooom.feed.FeedFilter.PUBLIC, it) },
+                                onComposerImageChange = { feedViewModel.setComposerImage(com.sixcy.randooom.feed.FeedFilter.PUBLIC, it) },
+                                onSendPost = { feedViewModel.sendPost(com.sixcy.randooom.feed.FeedFilter.PUBLIC) },
+                                onOpenDetail = { feedViewModel.openDetail(com.sixcy.randooom.feed.FeedFilter.PUBLIC, it) },
+                                onCloseDetail = { feedViewModel.closeDetail(com.sixcy.randooom.feed.FeedFilter.PUBLIC) },
+                                onReplyTextChange = { feedViewModel.setReplyText(com.sixcy.randooom.feed.FeedFilter.PUBLIC, it) },
+                                onSendReply = { feedViewModel.sendReply(com.sixcy.randooom.feed.FeedFilter.PUBLIC, it) },
+                                onToggleLike = { feedViewModel.toggleLike(com.sixcy.randooom.feed.FeedFilter.PUBLIC, it) },
+                                onDeletePost = { feedViewModel.deletePost(com.sixcy.randooom.feed.FeedFilter.PUBLIC, it) },
+                                onDeleteReply = { feedViewModel.deleteReply(com.sixcy.randooom.feed.FeedFilter.PUBLIC, it) },
+                                onReportAndBlock = { id, pk, reason -> feedViewModel.reportAndBlock(com.sixcy.randooom.feed.FeedFilter.PUBLIC, id, pk, reason) },
+                                onClearMessage = { feedViewModel.clearMessage(com.sixcy.randooom.feed.FeedFilter.PUBLIC) },
+                                onOpenProfile = onOpenProfile,
+                                resolveName = { pk -> resolveNameOverride?.invoke(pk) ?: pk.take(10) },
+                                resolveUsername = { pk -> resolveUsernameOverride?.invoke(pk).orEmpty() },
+                                resolvePhoto = { pk -> resolvePhotoOverride?.invoke(pk) },
+                                emptyTitle = "Belum ada postingan",
+                                emptyBody = "Jadilah yang pertama berbagi cerita. Tarik ke bawah nanti untuk memuat ulang, atau cek koneksi jika feed masih kosong."
+                            )
+                        }
+                    } else null
                 )
                 1 -> FriendsScreen(
                     friends = friends,
@@ -408,7 +483,60 @@ fun MainScreen(
                     onPinChat = onPinChat,
                     onArchiveChat = onArchiveChat,
                     onClearChat = onClearChat,
-                    onDeleteFriend = onDeleteFriend
+                    onDeleteFriend = onDeleteFriend,
+                    callHistory = callHistory,
+                    onLoadCallHistory = onLoadCallHistory,
+                    onClearCallHistory = onClearCallHistory,
+                    feedContent = if (feedViewModel != null && peerViewModel != null) {
+                        {
+                            val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                            val friendsKey = friends.map { it.id }.sorted().joinToString(",")
+                            DisposableEffect(lifecycleOwner, feedViewModel, friendsKey) {
+                                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                    when (event) {
+                                        androidx.lifecycle.Lifecycle.Event.ON_START -> feedViewModel.startFriends()
+                                        androidx.lifecycle.Lifecycle.Event.ON_STOP -> feedViewModel.stopFriends()
+                                        else -> Unit
+                                    }
+                                }
+                                lifecycleOwner.lifecycle.addObserver(observer)
+                                if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                                    feedViewModel.startFriends()
+                                }
+                                onDispose {
+                                    lifecycleOwner.lifecycle.removeObserver(observer)
+                                    feedViewModel.stopFriends()
+                                }
+                            }
+                            com.sixcy.randooom.feed.FeedContent(
+                                filter = com.sixcy.randooom.feed.FeedFilter.FRIENDS,
+                                state = friendsFeedState,
+                                myPubkey = peerViewModel.feedOwnPubkey(),
+                                onRefresh = { feedViewModel.refreshFriends() },
+                                onLoadMore = { feedViewModel.loadMore(com.sixcy.randooom.feed.FeedFilter.FRIENDS) },
+                                onOpenComposer = { feedViewModel.openComposer(com.sixcy.randooom.feed.FeedFilter.FRIENDS) },
+                                onCloseComposer = { feedViewModel.closeComposer(com.sixcy.randooom.feed.FeedFilter.FRIENDS) },
+                                onComposerTextChange = { feedViewModel.setComposerText(com.sixcy.randooom.feed.FeedFilter.FRIENDS, it) },
+                                onComposerImageChange = { feedViewModel.setComposerImage(com.sixcy.randooom.feed.FeedFilter.FRIENDS, it) },
+                                onSendPost = { feedViewModel.sendPost(com.sixcy.randooom.feed.FeedFilter.FRIENDS) },
+                                onOpenDetail = { feedViewModel.openDetail(com.sixcy.randooom.feed.FeedFilter.FRIENDS, it) },
+                                onCloseDetail = { feedViewModel.closeDetail(com.sixcy.randooom.feed.FeedFilter.FRIENDS) },
+                                onReplyTextChange = { feedViewModel.setReplyText(com.sixcy.randooom.feed.FeedFilter.FRIENDS, it) },
+                                onSendReply = { feedViewModel.sendReply(com.sixcy.randooom.feed.FeedFilter.FRIENDS, it) },
+                                onToggleLike = { feedViewModel.toggleLike(com.sixcy.randooom.feed.FeedFilter.FRIENDS, it) },
+                                onDeletePost = { feedViewModel.deletePost(com.sixcy.randooom.feed.FeedFilter.FRIENDS, it) },
+                                onDeleteReply = { feedViewModel.deleteReply(com.sixcy.randooom.feed.FeedFilter.FRIENDS, it) },
+                                onReportAndBlock = { id, pk, reason -> feedViewModel.reportAndBlock(com.sixcy.randooom.feed.FeedFilter.FRIENDS, id, pk, reason) },
+                                onClearMessage = { feedViewModel.clearMessage(com.sixcy.randooom.feed.FeedFilter.FRIENDS) },
+                                onOpenProfile = onOpenProfile,
+                                resolveName = { pk -> resolveNameOverride?.invoke(pk) ?: pk.take(10) },
+                                resolveUsername = { pk -> resolveUsernameOverride?.invoke(pk).orEmpty() },
+                                resolvePhoto = { pk -> resolvePhotoOverride?.invoke(pk) },
+                                emptyTitle = if (friends.isEmpty()) "Belum ada teman" else "Belum ada postingan teman",
+                                emptyBody = if (friends.isEmpty()) "Tambahkan teman dari tab Users untuk melihat postingan mereka di sini. Postingan milik Anda sendiri tetap bisa muncul." else "Tarik untuk memuat ulang. Postingan teman dan postingan Anda akan tampil di sini."
+                            )
+                        }
+                    } else null
                 )
                 2 -> GroupChatScreen(
                     currentUser = currentUser,
@@ -450,7 +578,8 @@ fun MainScreen(
                     onSendReaction = onSendGroupReaction,
                     isOnlineConnected = isOnlineConnected,
                     onRetryMedia = onRetryGlobalMedia,
-                    onClearChat = onClearGlobalChat
+                    onClearChat = onClearGlobalChat,
+                    onAskAi = onAskAiGlobal
                 )
                 3 -> ChatGroupsScreen(
                     groups = chatGroups,
@@ -471,7 +600,28 @@ fun MainScreen(
                     isP2pReady = isP2pReady,
                     connectedPeerIds = connectedPeerIds,
                     onOpenSettings = onOpenSettings,
-                    onLogout = onLogout
+                    onLogout = onLogout,
+                    myFeedState = mineFeedState,
+                    myPubkey = currentUser?.id.orEmpty(),
+                    onRefreshMyFeed = { feedViewModel?.refreshMine() },
+                    onLoadMoreMyFeed = { feedViewModel?.loadMore(com.sixcy.randooom.feed.FeedFilter.MINE) },
+                    onOpenMyComposer = { feedViewModel?.openComposer(com.sixcy.randooom.feed.FeedFilter.MINE) },
+                    onCloseMyComposer = { feedViewModel?.closeComposer(com.sixcy.randooom.feed.FeedFilter.MINE) },
+                    onMyComposerTextChange = { feedViewModel?.setComposerText(com.sixcy.randooom.feed.FeedFilter.MINE, it) },
+                    onMyComposerImageChange = { feedViewModel?.setComposerImage(com.sixcy.randooom.feed.FeedFilter.MINE, it) },
+                    onSendMyPost = { feedViewModel?.sendPost(com.sixcy.randooom.feed.FeedFilter.MINE) },
+                    onOpenMyDetail = { feedViewModel?.openDetail(com.sixcy.randooom.feed.FeedFilter.MINE, it) },
+                    onCloseMyDetail = { feedViewModel?.closeDetail(com.sixcy.randooom.feed.FeedFilter.MINE) },
+                    onMyReplyTextChange = { feedViewModel?.setReplyText(com.sixcy.randooom.feed.FeedFilter.MINE, it) },
+                    onSendMyReply = { feedViewModel?.sendReply(com.sixcy.randooom.feed.FeedFilter.MINE, it) },
+                    onToggleMyLike = { feedViewModel?.toggleLike(com.sixcy.randooom.feed.FeedFilter.MINE, it) },
+                    onDeleteMyPost = { feedViewModel?.deletePost(com.sixcy.randooom.feed.FeedFilter.MINE, it) },
+                    onDeleteMyReply = { feedViewModel?.deleteReply(com.sixcy.randooom.feed.FeedFilter.MINE, it) },
+                    onReportAndBlock = { id, pk, reason -> feedViewModel?.reportAndBlock(com.sixcy.randooom.feed.FeedFilter.MINE, id, pk, reason) },
+                    onClearMyFeedMessage = { feedViewModel?.clearMessage(com.sixcy.randooom.feed.FeedFilter.MINE) },
+                    resolveName = { pk -> peerViewModel?.resolveProfileName(pk) ?: pk.take(8) },
+                    resolveUsername = { pk -> peerViewModel?.resolveProfileUsername(pk).orEmpty() },
+                    resolvePhoto = { pk -> peerViewModel?.resolveProfilePhoto(pk) }
                 )
             }
         }

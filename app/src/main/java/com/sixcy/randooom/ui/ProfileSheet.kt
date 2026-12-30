@@ -24,6 +24,7 @@ fun UserProfileSheet(
     user: PeerUser?,
     myPubkey: String,
     status: OnlineStatusState,
+    showNpub: Boolean = true,
     onDismiss: () -> Unit,
     onAddFriend: (String) -> Unit,
     onRemoveFriend: (String) -> Unit,
@@ -44,10 +45,6 @@ fun UserProfileSheet(
             UserAvatar(name = user.fullName.ifBlank { user.username.ifBlank { user.id.take(10) } }, photoBase64 = user.photoBase64, size = 76.dp, fontSize = 28.sp, onlineStatus = status)
             Spacer(Modifier.height(12.dp))
             Text(user.fullName.ifBlank { user.username.ifBlank { npub.take(14) + "…" } }, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = AuroraColors.Ink)
-            val uname = user.username.trim().removePrefix("@")
-            if (uname.isNotBlank() && !uname.equals(user.fullName.trim(), true)) {
-                Text("@$uname", fontSize = 13.sp, color = AuroraColors.Cyan)
-            }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AuroraStatusDot(status = status)
@@ -58,19 +55,23 @@ fun UserProfileSheet(
                 Spacer(Modifier.height(10.dp))
                 Text(user.statusMessage, fontSize = 13.sp, color = AuroraColors.Muted)
             }
-            Spacer(Modifier.height(14.dp))
-            Surface(shape = RoundedCornerShape(10.dp), color = AuroraColors.Glass2, modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(npub, fontSize = 11.sp, color = AuroraColors.Muted, modifier = Modifier.weight(1f), maxLines = 2)
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("npub", npub))
-                        Toast.makeText(ctx, "npub disalin", Toast.LENGTH_SHORT).show()
-                    }) { Text("Salin") }
+            if (showNpub) {
+                Spacer(Modifier.height(14.dp))
+                Surface(shape = RoundedCornerShape(10.dp), color = AuroraColors.Glass2, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(npub, fontSize = 11.sp, color = AuroraColors.Muted, modifier = Modifier.weight(1f), maxLines = 2)
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("npub", npub))
+                            Toast.makeText(ctx, "npub disalin", Toast.LENGTH_SHORT).show()
+                        }) { Text("Salin") }
+                    }
                 }
+                Spacer(Modifier.height(16.dp))
+            } else {
+                Spacer(Modifier.height(16.dp))
             }
-            Spacer(Modifier.height(16.dp))
             if (isMe) {
                 Button(onClick = { onOpenMyProfile(); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text("Buka Profil Saya") }
             } else if (user.isFriend) {

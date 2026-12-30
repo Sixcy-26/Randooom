@@ -23,9 +23,22 @@ object ChatMediaPreparer {
     data class PreparedImage(val dataUri: String, val width: Int, val height: Int, val bytes: Int)
     data class PreparedVideo(val uriString: String, val bytes: Long)
 
+    private fun openImageInputStream(context: Context, uri: Uri): java.io.InputStream? {
+        runCatching { context.contentResolver.openInputStream(uri) }
+            .getOrNull()
+            ?.let { return it }
+        runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                java.io.FileInputStream(pfd.fileDescriptor).use { it.readBytes() }
+                    .also { pfd.close() }
+            }
+        }.getOrNull()?.let { return it.inputStream() }
+        return uri.path?.let { path -> File(path).takeIf { it.isFile }?.inputStream() }
+    }
+
     fun prepareImageFromUri(context: Context, uri: Uri): PreparedImage {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        openImageInputStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             ?: throw IllegalStateException("Tidak bisa membaca foto")
 
         val srcW = bounds.outWidth
@@ -37,7 +50,7 @@ object ChatMediaPreparer {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val decoded = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        val decoded = openImageInputStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
             ?: throw IllegalStateException("Gagal memuat foto")
 
         val rotated = applyExifOrientation(context, uri, decoded)
@@ -64,10 +77,14 @@ object ChatMediaPreparer {
             val mb = String.format("%.1f", size / (1024.0 * 1024.0))
             throw IllegalStateException("Video terlalu besar (${mb}MB). Maksimal 20MB. Rekam lebih singkat atau pilih video yang lebih kecil.")
         }
-        // Keep original URI when it's already a file/content we can read; copy content:// to cache for stable access.
+        // Simpan ke filesDir agar URI picker mentah tidak dipakai ulang (izin bisa hilang).
         val stableUri = when (uri.scheme) {
-            "file" -> uri
-            "content" -> copyToCache(context, uri, "video_${System.currentTimeMillis()}.mp4")
+            "file" -> {
+                val path = uri.path
+                val f = path?.let { File(it) }
+                if (f != null && f.exists() && isInAppFilesDir(context, f)) uri else copyToInternalFiles(context, uri, "video_${System.currentTimeMillis()}.mp4")
+            }
+            "content" -> copyToInternalFiles(context, uri, "video_${System.currentTimeMillis()}.mp4")
             else -> uri
         }
         Log.i(TAG, "prepareVideoFromUri size=$size uri=$stableUri")
@@ -75,13 +92,37 @@ object ChatMediaPreparer {
     }
 
     fun copyToCache(context: Context, uri: Uri, fileName: String): Uri {
-        val dir = File(context.cacheDir, "media_prep").apply { mkdirs() }
-        val outFile = File(dir, fileName)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(outFile).use { output -> input.copyTo(output) }
-        } ?: throw IllegalStateException("Tidak bisa membaca media")
+        return copyToInternalFiles(context, uri, fileName)
+    }
+
+    fun copyToInternalFiles(context: Context, uri: Uri, fileName: String): Uri {
+        // Hindari duplikasi jika sumber sudah file di dalam filesDir aplikasi.
+        if (uri.scheme == "file") {
+            val src = uri.path?.let { File(it) }
+            if (src != null && src.exists() && isInAppFilesDir(context, src)) return uri
+        }
+        val dir = File(context.filesDir, "chat_media").apply { mkdirs() }
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val outFile = File(dir, "${System.currentTimeMillis()}_$safeName")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output -> input.copyTo(output); output.flush() }
+            } ?: throw IllegalStateException("Tidak bisa membaca media")
+        } catch (se: SecurityException) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw IllegalStateException("Izin akses media tidak tersedia. Pilih media lagi.", se)
+        } catch (io: java.io.IOException) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw io
+        }
         return Uri.fromFile(outFile)
     }
+
+    private fun isInAppFilesDir(context: Context, file: File): Boolean = runCatching {
+        val root = context.filesDir.canonicalFile
+        val target = file.canonicalFile
+        target.path == root.path || target.path.startsWith(root.path + File.separator)
+    }.getOrDefault(false)
 
     private fun resolveSize(context: Context, uri: Uri): Long {
         if (uri.scheme == "file") return File(uri.path ?: return -1L).length()

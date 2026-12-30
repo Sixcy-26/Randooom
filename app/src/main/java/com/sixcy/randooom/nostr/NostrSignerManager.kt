@@ -356,6 +356,17 @@ class NostrSignerManager(context: Context) {
         return JSONObject(event.toJson())
     }
 
+    /** Generic signer for raw Nostr events (used by Feed). */
+    fun signEvent(
+        kind: Int,
+        content: String,
+        tags: Array<Array<String>>,
+        createdAtSec: Long = System.currentTimeMillis() / 1000L
+    ): JSONObject {
+        val event = requireSigner().signerSync.sign<Event>(createdAtSec, kind, tags, content)
+        return JSONObject(event.toJson())
+    }
+
     /** Nostr NIP-09 Kind 5: Event Deletion Request */
     fun signDeletionEvent(
         eventIds: List<String>,

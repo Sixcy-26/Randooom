@@ -45,8 +45,10 @@ fun RandomChatScreen(
     onDelete: (seq: Long, clientMsgId: String?) -> Unit,
     onKick: (String) -> Unit,
     onBan: (String) -> Unit,
+    onReportAndBlock: (String) -> Unit = {},
     onReaction: (seq: Long, emoji: String) -> Unit = { _, _ -> },
     onTypingChanged: (Boolean) -> Unit = {}
+    , onSetPreferences: (String, String) -> Unit = { _, _ -> }
 ) {
     var input by remember { mutableStateOf("") }
     val mentionQuery = activeMentionQuery(input)
@@ -160,6 +162,8 @@ fun RandomChatScreen(
                 Button(onClick = onStartMatching, enabled = uiState.phase != "searching") {
                     Text(if (uiState.phase == "searching") "Mencari..." else "Cari Grup")
                 }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { onSetPreferences("any", "general") }) { Text("Preferensi: Semua topik") }
                 if (uiState.phase == "error") {
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = onStartMatching) { Text("Coba lagi") }
@@ -187,6 +191,7 @@ fun RandomChatScreen(
                         onDelete = { onDelete(seq, clientMsgId) },
                         onKick = { onKick(msg.senderId) },
                         onBan = { onBan(msg.senderId) },
+                        onReportAndBlock = { onReportAndBlock(msg.senderId) },
                         onReaction = { emoji -> if (seq > 0) onReaction(seq, emoji) }
                     )
                 }
@@ -209,6 +214,7 @@ private fun RandomMessageBubble(
     onDelete: () -> Unit,
     onKick: () -> Unit,
     onBan: () -> Unit,
+    onReportAndBlock: () -> Unit = {},
     onReaction: (String) -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -260,6 +266,7 @@ private fun RandomMessageBubble(
                 if (mine && !msg.isDeleted) DropdownMenuItem(text = { Text("Hapus") }, onClick = { menu = false; onDelete() })
                 if (canModerate) DropdownMenuItem(text = { Text("Kick member") }, onClick = { menu = false; onKick() })
                 if (canModerate) DropdownMenuItem(text = { Text("Ban member") }, onClick = { menu = false; onBan() })
+                if (!mine) DropdownMenuItem(text = { Text("Laporkan & blokir") }, onClick = { menu = false; onReportAndBlock() })
             }
         }
     }

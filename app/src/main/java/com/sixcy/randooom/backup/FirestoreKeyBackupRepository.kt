@@ -4,6 +4,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 
 sealed interface KeyBackupState {
     data object NotFound : KeyBackupState
@@ -25,7 +26,12 @@ class FirestoreKeyBackupRepository(
     private fun doc(uid: String) = firestore.collection("users").document(uid)
 
     override suspend fun checkBackup(uid: String): KeyBackupState {
-        val snapshot = doc(uid).get(Source.SERVER).await()
+        val snapshot = try {
+            withTimeout(12_000L) { doc(uid).get(Source.SERVER).await() }
+        } catch (_: Exception) {
+            // Fallback untuk jaringan/server tidak stabil agar login tidak menggantung.
+            withTimeout(15_000L) { doc(uid).get().await() }
+        }
         if (!snapshot.exists()) return KeyBackupState.NotFound
         val data = snapshot.data ?: throw IdentityConflictException("Data cadangan tidak valid.")
         val npub = data["npub"] as? String ?: throw IdentityConflictException("Data cadangan tidak valid.")
