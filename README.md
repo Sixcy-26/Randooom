@@ -2,7 +2,9 @@
 
 # Randooom 2.0
 
-**Aplikasi chat & panggilan Android (Firebase Auth + Nostr E2EE + Cloudflare Workers + LiveKit)**
+**Open-source Android chat app (Kotlin + Jetpack Compose) with Firebase Auth, Nostr E2EE messaging, LiveKit calls, and Cloudflare Workers backend.**
+
+**Aplikasi chat & panggilan Android open-source (Firebase Auth + Nostr E2EE + Cloudflare Workers + LiveKit)**
 
 ![Version](https://img.shields.io/badge/Version-2.4.1-0A7E8C?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)
@@ -16,16 +18,18 @@
 
 ## Tentang Randooom 2.0
 
-**Randooom 2.0** adalah aplikasi Android berbasis **Kotlin + Jetpack Compose (Material 3)** untuk chat, komunitas, dan panggilan suara/video.
+**Randooom 2.0** adalah **aplikasi chat Android open-source** berbasis **Kotlin + Jetpack Compose (Material 3)** untuk chat global/random, DM pribadi, grup, komunitas, dan panggilan suara/video.
 
 Randooom 2.0 memisahkan **autentikasi akun** dari **kriptografi chat**:
 - **Login & sesi akun** memakai **Firebase Auth** (Email/Password dan Google Sign-In via Android Credential Manager).
-- **Pesan, identitas chat, dan enkripsi end-to-end** tetap memakai **Nostr** (`npub`/`nsec` internal).
+- **Pesan, identitas chat, dan enkripsi end-to-end (E2EE)** tetap memakai **Nostr** (`npub`/`nsec` internal).
 - **Panggilan suara/video** memakai **LiveKit Cloud SFU**.
 - **Backend** memakai **Cloudflare Workers + Durable Objects**.
 - **Cadangan kunci/chat** memakai **Google Drive `appDataFolder`** (terenkripsi sisi klien).
 
 > Catatan: Firebase digunakan untuk Auth/FCM (dan konfigurasi proyek). Pesan chat tidak disimpan sebagai backend chat utama di Firebase; routing/persistensi chat tetap berbasis Nostr.
+
+**Keywords:** Android chat app, Kotlin chat app, Jetpack Compose, Firebase Authentication, Nostr, end-to-end encryption (E2EE), LiveKit voice/video call, Cloudflare Workers, messaging app.
 
 ## Apa yang Baru di Randooom 2.0
 
