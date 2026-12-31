@@ -1,5 +1,14 @@
 ﻿# Changelog Randooom
 
+## v2.4.2 (Micro-presence, Perbaikan Voice Note, dan Build Release)
+
+- Bump versi rilis ke `2.4.2` (versionCode 38).
+- **Micro-presence "Lagi Ngapain?" (TTL 2 jam):** preset aktivitas lokal per akun, otomatis kedaluwarsa, ditampilkan di Profil dan kartu Akun Saya, serta disinkronkan lewat presence Nostr dengan validasi/clamp expiry/clock skew (kompatibel dengan klien lama).
+- **Indikator online/offline:** teks Online/Offline di top bar utama dan header chat pribadi dihapus; status kehadiran memakai dot. Header Chat Global tetap menampilkan jumlah online.
+- **Voice note pribadi:** perbaikan jalur terima `audio/file` agar voice note sampai ke penerima, status kirim/gagal + coba lagi, dan guard ukuran voice note.
+- **UI/tema:** tema warna diperbarui (termasuk pengganti opsi ungu), wallpaper chat kustom per akun dengan crop, bar ketik chat privat/global lebih rapi mengikuti tema, nama pengirim masuk jadi pill kecil, label tab Teman diubah ke "Kontak".
+- **Kebersihan & build:** perbaikan mojibake UTF-8 pada chat, hapus resource `app_header` yang tidak terpakai, aktifkan R8/shrink resource + `resourceConfigurations` (`en`,`in`), build release ditandatangani dengan debug keystore project yang sama (untuk distribusi uji internal, bukan Play Store).
+
 ## v2.4.1 (Keamanan Chat, Pesan Sementara, dan Voice Message)
 
 - Bump versi rilis ke `2.4.1` (versionCode 37).

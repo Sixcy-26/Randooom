@@ -6,7 +6,7 @@
 
 **Aplikasi chat & panggilan Android open-source (Firebase Auth + Nostr E2EE + Cloudflare Workers + LiveKit)**
 
-![Version](https://img.shields.io/badge/Version-2.4.1-0A7E8C?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-2.4.2-0A7E8C?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Language](https://img.shields.io/badge/Language-Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-Jetpack%20Compose%20%7C%20Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
@@ -33,16 +33,17 @@ Randooom 2.0 memisahkan **autentikasi akun** dari **kriptografi chat**:
 
 ## Apa yang Baru di Randooom 2.0
 
-- **Identitas aplikasi baru:** nama **Randooom 2.0**, `applicationId` **`com.sixcy.randooom2`** (`versionName 2.4.1`, `versionCode 37`, `minSdk 26`, `targetSdk/compileSdk 37`). `namespace` Kotlin tetap `com.sixcy.randooom` untuk kompatibilitas kode, sehingga aplikasi bisa dipasang berdampingan dengan Randooom lama tanpa bentrok provider/action.
+- **Identitas aplikasi baru:** nama **Randooom 2.0**, `applicationId` **`com.sixcy.randooom2`** (`versionName 2.4.2`, `versionCode 38`, `minSdk 26`, `targetSdk/compileSdk 37`). `namespace` Kotlin tetap `com.sixcy.randooom` untuk kompatibilitas kode, sehingga aplikasi bisa dipasang berdampingan dengan Randooom lama tanpa bentrok provider/action.
 - **Auth dipisah dari kriptografi chat:** login/daftar memakai **Firebase Auth** (Email/Password & Google). Tidak ada login tamu/anonymous, tidak ada SMS, dan tidak ada input kunci Nostr di UI. Identitas Nostr dibuat/dikelola secara internal per akun Firebase.
 - **Isolasi total namespace relay Nostr:** semua event publish/subscribe memakai namespace **`randooom2`** (bukan tag lama), sehingga traffic global/DM/grup/presence versi lama tidak bercampur.
 - **Cadangan lokal manual diganti:** backup `nsec` lokal/manual dan alur SAF lama diganti dengan **Cadangan Chat otomatis ke Google Drive `appDataFolder`** yang terenkripsi sisi klien, dengan pemulihan saat login/perangkat baru. (Cadangan PIN Cloud via Firestore juga tersedia di rilis lanjutan.)
 - **Backend binding Firebase + Nostr:** `randooom-backend` memverifikasi **Firebase ID Token** dan menyediakan `POST /v1/auth/firebase-bind` (proof-of-possession Nostr) dengan fallback **NIP-98** sementara untuk kompatibilitas transisi.
 
-## Pembaruan Terbaru (v2.3.1 – v2.4.1)
+## Pembaruan Terbaru (v2.3.1 - v2.4.2)
 
 Ringkasan dari [CHANGELOG.md](CHANGELOG.md):
 
+- **v2.4.2:** micro-presence **"Lagi Ngapain?"** (TTL 2 jam, sinkron presence Nostr, validasi expiry/clock skew), perbaikan pengiriman/terima voice note privat, penyegaran tema/wallpaper chat per akun, indikator online disederhanakan (dot), pembersihan resource `app_header`/mojibake UTF-8, serta build release (R8/shrink) ditandatangani debug keystore project untuk uji internal.
 - **v2.4.1:** keamanan random chat (lapor & blokir + anti-spam), pencarian pesan chat pribadi, pesan sementara 24 jam, preferensi bahasa/topik random matching, voice message (M4A/AAC, play/stop), sinkronisasi friend request, dan perbaikan presence online/offline.
 - **v2.4.0:** **Randooom AI** (chat multi-turn, mode buat gambar via Worker, kuota harian), **@randooomAI** publik di Feed, mention `@nama` + `@randooomAI` di chat, ringkasan chat/saran balasan cepat, bantu tulis Feed, serta perbaikan inset UI feed.
 - **v2.3.9:** perbaikan inset/keyboard bar input chat, navigasi sistem immersive (navigation bar), dan penanganan media picker `content://`/URI permission yang lebih aman.
